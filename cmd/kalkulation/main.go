@@ -22,7 +22,7 @@ import (
 	"fahrni/kalkulation/web"
 )
 
-var version = "0.3.0-pilot"
+var version = "0.3.1-pilot"
 
 type config struct {
 	Port    int
@@ -81,6 +81,7 @@ func main() {
 			return
 		}
 		// Start per Doppelklick: Konsolenfenster bleibt offen, solange das Programm läuft.
+		noQuickEdit()
 		if err := run(context.Background(), c); err != nil {
 			fmt.Fprintln(os.Stderr, "\nFehler:", err)
 			if strings.Contains(err.Error(), "bind") || strings.Contains(err.Error(), "address already in use") || strings.Contains(err.Error(), "Only one usage") {

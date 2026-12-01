@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -85,7 +86,21 @@ func (s *Server) Handler() http.Handler {
 	m.Handle("POST /api/benutzer/{id}/passwort", s.auth(s.resetPassword, true))
 
 	m.Handle("/", http.FileServerFS(s.static))
-	return secHeaders(m)
+	return secHeaders(recoverPanic(m))
+}
+
+// recoverPanic fängt einen Programmfehler in einer Anfrage ab, schreibt ihn ins Protokollfenster
+// und meldet ihn dem Browser verständlich, statt die Verbindung abzubrechen.
+func recoverPanic(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if v := recover(); v != nil {
+				log.Printf("Programmfehler bei %s %s: %v\n%s", r.Method, r.URL.Path, v, debug.Stack())
+				writeErr(w, httpErr{500, fmt.Sprintf("Programmfehler: %v. Bitte die Meldung im Programmfenster an den Support weitergeben.", v)})
+			}
+		}()
+		h.ServeHTTP(w, r)
+	})
 }
 
 func secHeaders(h http.Handler) http.Handler {

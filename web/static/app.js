@@ -50,7 +50,9 @@ const uniq = a => [...new Set(a.filter(Boolean))].sort((x, y) => x.localeCompare
 async function api(method, url, body, isForm) {
   const opt = { method, headers: { "X-Requested-With": "fahrni" }, credentials: "same-origin" };
   if (body !== undefined) { if (isForm) opt.body = body; else { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); } }
-  const r = await fetch(url, opt);
+  let r;
+  try { r = await fetch(url, opt); }
+  catch (e) { throw new Error("Keine Verbindung zum Kalkulationsprogramm. Läuft kalkulation.exe noch? Das Programmfenster muss offen bleiben, solange jemand arbeitet. Danach die Seite neu laden."); }
   if (r.status === 204) return null;
   const data = await r.json().catch(() => ({}));
   if (r.status === 401 && url !== "/api/login") { ME = null; showLogin(url === "/api/me" ? "" : data.error); throw new Error(data.error || "Bitte anmelden"); }

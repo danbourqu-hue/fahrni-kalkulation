@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"time"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 )
@@ -109,4 +110,19 @@ func openBrowser(url string) {
 	if err := exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start(); err != nil {
 		log.Printf("Browser konnte nicht geöffnet werden: %v", err)
 	}
+}
+
+// noQuickEdit schaltet im Konsolenfenster den Markiermodus ab. Ein Mausklick ins Fenster
+// würde sonst das Programm anhalten, bis jemand Enter drückt, und der Browser bekäme keine Antwort.
+func noQuickEdit() {
+	h, err := windows.GetStdHandle(windows.STD_INPUT_HANDLE)
+	if err != nil {
+		return
+	}
+	var mode uint32
+	if windows.GetConsoleMode(h, &mode) != nil {
+		return
+	}
+	const quickEdit, extended = 0x0040, 0x0080
+	windows.SetConsoleMode(h, (mode&^quickEdit)|extended)
 }

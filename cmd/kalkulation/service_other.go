@@ -12,3 +12,4 @@ func installService(args []string) error {
 func removeService() error { return errors.New("Dienst-Installation gibt es nur unter Windows") }
 
 func openBrowser(url string) {}
+func noQuickEdit()           {}
