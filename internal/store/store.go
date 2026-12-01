@@ -90,8 +90,11 @@ func (s *Store) hasColumn(table, col string) bool {
 	return false
 }
 
-// migrate passt ältere Datenbanken an (Version 0.1 → 0.2: Handeingaben).
+// migrate passt ältere Datenbanken an (0.1 → 0.2: Handeingaben; 0.3: Projektberechtigungen).
 func (s *Store) migrate() error {
+	if err := s.migrateAccess(); err != nil {
+		return err
+	}
 	if !s.hasColumn("positions", "ovr") {
 		if _, err := s.db.Exec("ALTER TABLE positions ADD COLUMN ovr TEXT NOT NULL DEFAULT '{}'"); err != nil {
 			return err
@@ -120,6 +123,36 @@ func (s *Store) migrate() error {
 	return nil
 }
 
+// migrateAccess ergänzt Standort, Abteilung und Sichtbarkeit bei Benutzern sowie PL, Stv. PL,
+// Standort und Abteilung bei Projekten. Bestehende Projekte bekommen den Ersteller als PL.
+func (s *Store) migrateAccess() error {
+	add := []struct{ t, c, def string }{
+		{"users", "standort", "TEXT NOT NULL DEFAULT ''"},
+		{"users", "abteilung", "TEXT NOT NULL DEFAULT ''"},
+		{"users", "sicht", "TEXT NOT NULL DEFAULT 'eigene'"},
+		{"projects", "pl_id", "INTEGER NOT NULL DEFAULT 0"},
+		{"projects", "stv_id", "INTEGER NOT NULL DEFAULT 0"},
+		{"projects", "standort", "TEXT NOT NULL DEFAULT ''"},
+		{"projects", "abteilung", "TEXT NOT NULL DEFAULT ''"},
+		{"projects", "created_by", "INTEGER NOT NULL DEFAULT 0"},
+	}
+	fresh := !s.hasColumn("projects", "created_by")
+	for _, a := range add {
+		if s.hasColumn(a.t, a.c) {
+			continue
+		}
+		if _, err := s.db.Exec("ALTER TABLE " + a.t + " ADD COLUMN " + a.c + " " + a.def); err != nil {
+			return err
+		}
+	}
+	if fresh {
+		// Ersteller aus dem Protokoll; bis zur Zuteilung ist der Ersteller auch PL.
+		s.db.Exec(`UPDATE projects SET created_by=COALESCE((SELECT a.user_id FROM audit a WHERE a.entity='projekt' AND a.entity_id=projects.id AND a.action='angelegt' ORDER BY a.id LIMIT 1),0)`)
+		s.db.Exec(`UPDATE projects SET pl_id=created_by WHERE pl_id=0`)
+	}
+	return nil
+}
+
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
 
 // Backup schreibt eine konsistente Kopie der Datenbank.
@@ -134,14 +167,43 @@ type User struct {
 	ID         int64  `json:"id"`
 	Username   string `json:"username"`
 	Name       string `json:"name"`
-	Role       string `json:"role"` // admin, kalkulation, verkauf
+	Role       string `json:"role"` // admin, gl, kalkulation, verkauf
 	Active     bool   `json:"active"`
 	MustChange bool   `json:"must_change"`
+	Standort   string `json:"standort"`
+	Abteilung  string `json:"abteilung"`
+	Sicht      string `json:"sicht"` // eigene, abteilung, standort, alle
 }
 
-var Roles = map[string]string{"admin": "Administrator", "kalkulation": "Kalkulation", "verkauf": "Verkauf (nur lesen)"}
+var Roles = map[string]string{"admin": "Administrator", "gl": "Geschäftsleitung", "kalkulation": "Kalkulation", "verkauf": "Verkauf (nur lesen)"}
 
-func (u User) CanEdit() bool { return u.Role == "admin" || u.Role == "kalkulation" }
+// Sichten legt fest, welche Projekte ein Benutzer ausser seinen eigenen sieht.
+var Sichten = map[string]string{
+	"eigene":    "nur eigene Projekte (PL, Stv. PL, Ersteller)",
+	"abteilung": "eigene und alle seiner Abteilung",
+	"standort":  "eigene und alle seines Standorts",
+	"alle":      "alle Projekte",
+}
+
+func (u User) CanEdit() bool { return u.Role == "admin" || u.Role == "gl" || u.Role == "kalkulation" }
+
+// SeesAll: Administrator und Geschäftsleitung sehen immer alle Projekte.
+func (u User) SeesAll() bool { return u.Role == "admin" || u.Role == "gl" || u.Sicht == "alle" }
+
+// CanSee entscheidet, ob ein Benutzer ein Projekt sehen darf.
+func (u User) CanSee(p Project) bool {
+	switch {
+	case u.SeesAll():
+		return true
+	case u.ID != 0 && (p.PL == u.ID || p.Stv == u.ID || p.CreatedBy == u.ID):
+		return true
+	case u.Sicht == "abteilung" && u.Abteilung != "" && strings.EqualFold(p.Abteilung, u.Abteilung):
+		return true
+	case u.Sicht == "standort" && u.Standort != "" && strings.EqualFold(p.Standort, u.Standort):
+		return true
+	}
+	return false
+}
 
 func RandomToken(n int) string {
 	b := make([]byte, n)
@@ -188,17 +250,28 @@ func checkPassword(p string) error {
 
 func scanUser(r interface{ Scan(...any) error }) (User, error) {
 	var u User
-	err := r.Scan(&u.ID, &u.Username, &u.Name, &u.Role, &u.Active, &u.MustChange)
+	err := r.Scan(&u.ID, &u.Username, &u.Name, &u.Role, &u.Active, &u.MustChange, &u.Standort, &u.Abteilung, &u.Sicht)
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, ErrNotFound
 	}
 	return u, err
 }
 
-const userCols = "id,username,name,role,active,must_change"
+const userCols = "id,username,name,role,active,must_change,standort,abteilung,sicht"
 
 func (s *Store) User(id int64) (User, error) {
 	return scanUser(s.db.QueryRow("SELECT "+userCols+" FROM users WHERE id=?", id))
+}
+
+func (s *Store) userName(id int64) string {
+	if id == 0 {
+		return "–"
+	}
+	var n string
+	if s.db.QueryRow("SELECT name FROM users WHERE id=?", id).Scan(&n) != nil {
+		return fmt.Sprintf("#%d", id)
+	}
+	return n
 }
 
 func (s *Store) Users() ([]User, error) {
@@ -218,11 +291,15 @@ func (s *Store) Users() ([]User, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) UpdateUser(id int64, name, role string, active bool) error {
+func (s *Store) UpdateUser(id int64, name, role string, active bool, standort, abteilung, sicht string) error {
 	if _, ok := Roles[role]; !ok {
 		return fmt.Errorf("unbekannte Rolle %q", role)
 	}
-	_, err := s.db.Exec("UPDATE users SET name=?,role=?,active=? WHERE id=?", name, role, active, id)
+	if _, ok := Sichten[sicht]; !ok {
+		return fmt.Errorf("unbekannte Sicht %q", sicht)
+	}
+	_, err := s.db.Exec("UPDATE users SET name=?,role=?,active=?,standort=?,abteilung=?,sicht=? WHERE id=?",
+		name, role, active, strings.TrimSpace(standort), strings.TrimSpace(abteilung), sicht, id)
 	if !active {
 		s.db.Exec("DELETE FROM sessions WHERE user_id=?", id)
 	}
@@ -290,16 +367,21 @@ type Project struct {
 	Archived  bool            `json:"archived"`
 	UpdatedAt string          `json:"updated_at"`
 	UpdatedBy string          `json:"updated_by"`
+	PL        int64           `json:"pl"`  // Projektleiter (Benutzer-ID)
+	Stv       int64           `json:"stv"` // Stellvertretung PL
+	Standort  string          `json:"standort"`
+	Abteilung string          `json:"abteilung"`
+	CreatedBy int64           `json:"created_by"`
 }
 
 var Statuses = []string{"grobofferte", "kalkulation", "offeriert", "auftrag", "abgerechnet", "verloren"}
 
-const projCols = `p.id,p.kalk_nr,p.name,p.ort,p.status,p.head,p.settings,p.version,p.archived,p.updated_at,COALESCE(u.name,'')`
+const projCols = `p.id,p.kalk_nr,p.name,p.ort,p.status,p.head,p.settings,p.version,p.archived,p.updated_at,COALESCE(u.name,''),p.pl_id,p.stv_id,p.standort,p.abteilung,p.created_by`
 
 func scanProject(r interface{ Scan(...any) error }) (Project, error) {
 	var p Project
 	var head, set string
-	err := r.Scan(&p.ID, &p.KalkNr, &p.Name, &p.Ort, &p.Status, &head, &set, &p.Version, &p.Archived, &p.UpdatedAt, &p.UpdatedBy)
+	err := r.Scan(&p.ID, &p.KalkNr, &p.Name, &p.Ort, &p.Status, &head, &set, &p.Version, &p.Archived, &p.UpdatedAt, &p.UpdatedBy, &p.PL, &p.Stv, &p.Standort, &p.Abteilung, &p.CreatedBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrNotFound
 	}
@@ -359,10 +441,16 @@ func (s *Store) CreateProject(p Project, by User) (Project, error) {
 	if p.Settings.Rates == nil {
 		p.Settings, _ = s.Template() // Projektvorlage, sonst Standardwerte
 	}
+	if p.PL == 0 {
+		p.PL = by.ID
+	}
+	if p.Standort == "" && p.Abteilung == "" {
+		p.Standort, p.Abteilung = by.Standort, by.Abteilung
+	}
 	set, _ := json.Marshal(p.Settings)
 	t := now()
-	res, err := s.db.Exec("INSERT INTO projects(kalk_nr,name,ort,status,head,settings,created_at,updated_at,updated_by) VALUES(?,?,?,?,?,?,?,?,?)",
-		p.KalkNr, p.Name, p.Ort, p.Status, string(p.Head), string(set), t, t, by.ID)
+	res, err := s.db.Exec("INSERT INTO projects(kalk_nr,name,ort,status,head,settings,created_at,updated_at,updated_by,pl_id,stv_id,standort,abteilung,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+		p.KalkNr, p.Name, p.Ort, p.Status, string(p.Head), string(set), t, t, by.ID, p.PL, p.Stv, strings.TrimSpace(p.Standort), strings.TrimSpace(p.Abteilung), by.ID)
 	if err != nil {
 		return p, err
 	}
@@ -379,12 +467,17 @@ func (s *Store) UpdateProject(p Project, by User) (Project, error) {
 	if len(p.Head) == 0 {
 		p.Head = json.RawMessage("{}")
 	}
+	access := ""
 	if old, err := s.Project(p.ID); err == nil {
 		stampSettings(old.Settings, &p.Settings, by)
+		if old.PL != p.PL || old.Stv != p.Stv || old.Standort != strings.TrimSpace(p.Standort) || old.Abteilung != strings.TrimSpace(p.Abteilung) {
+			access = fmt.Sprintf("PL %s, Stv. %s, Standort %q, Abteilung %q", s.userName(p.PL), s.userName(p.Stv), strings.TrimSpace(p.Standort), strings.TrimSpace(p.Abteilung))
+		}
 	}
 	set, _ := json.Marshal(p.Settings)
-	res, err := s.db.Exec(`UPDATE projects SET kalk_nr=?,name=?,ort=?,status=?,head=?,settings=?,archived=?,version=version+1,updated_at=?,updated_by=?
-		WHERE id=? AND version=?`, p.KalkNr, p.Name, p.Ort, p.Status, string(p.Head), string(set), p.Archived, now(), by.ID, p.ID, p.Version)
+	res, err := s.db.Exec(`UPDATE projects SET kalk_nr=?,name=?,ort=?,status=?,head=?,settings=?,archived=?,pl_id=?,stv_id=?,standort=?,abteilung=?,version=version+1,updated_at=?,updated_by=?
+		WHERE id=? AND version=?`, p.KalkNr, p.Name, p.Ort, p.Status, string(p.Head), string(set), p.Archived,
+		p.PL, p.Stv, strings.TrimSpace(p.Standort), strings.TrimSpace(p.Abteilung), now(), by.ID, p.ID, p.Version)
 	if err != nil {
 		return p, err
 	}
@@ -395,6 +488,9 @@ func (s *Store) UpdateProject(p Project, by User) (Project, error) {
 		return p, ErrConflict
 	}
 	s.Audit(by.ID, p.ID, "projekt", p.ID, "geändert", "Kopfdaten/Ansätze")
+	if access != "" {
+		s.Audit(by.ID, p.ID, "projekt", p.ID, "Berechtigung geändert", access)
+	}
 	return s.Project(p.ID)
 }
 

@@ -37,7 +37,14 @@ const shortGrp = g => { if (!g) return "Ohne Gruppe"; if (g.startsWith("Zuschlä
 function ortParts(o) { const s = o || ""; const h = (s.match(/(Haus [A-Z]|Sockel [A-Z]+)/) || [])[1] || (s.includes("Dachgeschoss") ? "Dachgeschoss" : "Übrige"); const f = (s.match(/Fassade (\w+)/) || [])[1] || "–"; return { haus: h, fas: f }; }
 
 let ME = null, PROJ = null, POS = [], filt = { q: "", grp: "Alle", haus: "Alle", fas: "Alle", mode: "kacheln", man: false };
-const canEdit = () => ME && (ME.role === "admin" || ME.role === "kalkulation");
+const canEdit = () => ME && (ME.role === "admin" || ME.role === "gl" || ME.role === "kalkulation");
+const ROLES = { admin: "Administrator", gl: "Geschäftsleitung", kalkulation: "Kalkulation", verkauf: "Verkauf (lesen)" };
+const SICHT = { eigene: "nur eigene", abteilung: "+ Abteilung", standort: "+ Standort", alle: "alle" };
+let PEOPLE = null;
+async function people() { if (!PEOPLE) PEOPLE = await api("GET", "/api/personen"); return PEOPLE; }
+const personName = id => ((PEOPLE || []).find(x => x.id === id) || {}).name || "";
+const canAssign = p => ME.role === "admin" || ME.role === "gl" || (canEdit() && (p.pl === ME.id || p.stv === ME.id));
+const uniq = a => [...new Set(a.filter(Boolean))].sort((x, y) => x.localeCompare(y, "de"));
 
 /* ---------- API ---------- */
 async function api(method, url, body, isForm) {
@@ -87,10 +94,10 @@ function shell(active) {
    <div class="navlist"><a href="#/projekte" aria-current="${active === "projekte" ? "page" : "false"}"><span class="step">00</span>Projekte</a><a href="#/vorlage" aria-current="${active === "vorlage" ? "page" : "false"}"><span class="step">⧉</span>Projektvorlage</a>
    ${pl.length ? `<div class="sep"></div>` + pl.map(([k, s, n]) => `<a href="#/p/${p.id}/${k}" aria-current="${active === k ? "page" : "false"}"><span class="step">${s}</span>${n}</a>`).join("") : ""}
    ${ME.role === "admin" ? `<div class="sep"></div><a href="#/benutzer" aria-current="${active === "benutzer" ? "page" : "false"}"><span class="step">⚙</span>Benutzer</a>` : ""}</div>
-   <div class="foot">${esc(ME.name)} · ${esc({ admin: "Administrator", kalkulation: "Kalkulation", verkauf: "Verkauf (lesen)" }[ME.role])}<br>
+   <div class="foot">${esc(ME.name)} · ${esc({ admin: "Administrator", gl: "Geschäftsleitung", kalkulation: "Kalkulation", verkauf: "Verkauf (lesen)" }[ME.role])}<br>
    <a href="#/passwort">Passwort ändern</a> · <a href="#" id="logout">Abmelden</a></div></nav>
    <main><div class="wrap" id="view"></div></main></div>`;
-  $("#logout").onclick = async e => { e.preventDefault(); await api("POST", "/api/logout").catch(() => { }); ME = null; showLogin(); };
+  $("#logout").onclick = async e => { e.preventDefault(); await api("POST", "/api/logout").catch(() => { }); ME = null; PEOPLE = null; showLogin(); };
   return $("#view");
 }
 function projHeader(right) {
@@ -124,25 +131,36 @@ async function vProjekte() {
   PROJ = null; const V = shell("projekte");
   V.innerHTML = `<p class="muted">Lade Projekte …</p>`;
   const archiv = sessionStorage.getItem("archiv") === "1";
-  const list = await api("GET", "/api/projekte" + (archiv ? "?archiv=1" : ""));
-  let q = "", st = "Alle";
+  const [list] = await Promise.all([api("GET", "/api/projekte" + (archiv ? "?archiv=1" : "")), people()]);
+  let q = "", st = "Alle", fs = sessionStorage.getItem("fs") || "", fa = sessionStorage.getItem("fa") || "", mine = sessionStorage.getItem("mine") === "1";
+  const sts = uniq(list.map(p => p.standort)), abs = uniq(list.map(p => p.abteilung));
+  if (!sts.includes(fs)) fs = ""; if (!abs.includes(fa)) fa = "";
+  const sel = (id, lab, all, opts, cur) => `<select id="${id}" aria-label="${lab}"><option value="">${all}</option>${opts.map(o => `<option ${o === cur ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
   V.innerHTML = `<div class="spread"><div><div class="eyebrow">Übersicht</div><h1>Projekte</h1></div>${canEdit() ? `<button class="btn primary" id="newp">+ Neues Projekt</button>` : ""}</div>
    <div class="filters"><input type="search" id="pq" placeholder="Projekt, Ort, Bauherr oder Kalk-Nr. suchen" aria-label="Projekte suchen">
    <div class="chips" id="stc">${["Alle", ...STEPS, "verloren"].map(s => `<button class="chip" data-s="${s}" aria-pressed="${s === "Alle"}">${s === "Alle" ? "Alle" : STATUS[s]}</button>`).join("")}</div>
-   <label class="hint"><input type="checkbox" id="arch" ${archiv ? "checked" : ""}> Archivierte zeigen</label></div><div class="proj" id="pl"></div>`;
+   <div class="row">${sts.length ? sel("fs", "Standort", "Alle Standorte", sts, fs) : ""}${abs.length ? sel("fa", "Abteilung", "Alle Abteilungen", abs, fa) : ""}
+   <label class="hint"><input type="checkbox" id="mine" ${mine ? "checked" : ""}> Nur wo ich PL oder Stv. bin</label>
+   <label class="hint"><input type="checkbox" id="arch" ${archiv ? "checked" : ""}> Archivierte zeigen</label></div></div>
+   <p class="hint" style="margin:-6px 0 10px">${ME.role === "admin" || ME.role === "gl" || ME.sicht === "alle" ? "Du siehst alle Projekte." : `Du siehst deine eigenen Projekte (PL, Stv. PL, selbst angelegt)${ME.sicht === "abteilung" && ME.abteilung ? " und alle der Abteilung " + esc(ME.abteilung) : ""}${ME.sicht === "standort" && ME.standort ? " und alle am Standort " + esc(ME.standort) : ""}.`}</p>
+   <div class="proj" id="pl"></div>`;
   const draw = () => {
-    const L = list.filter(p => (st === "Alle" || p.status === st) && (!q || (p.name + " " + p.ort + " " + p.kalk_nr + " " + JSON.stringify(p.head)).toLowerCase().includes(q)));
+    const L = list.filter(p => (st === "Alle" || p.status === st) && (!fs || p.standort === fs) && (!fa || p.abteilung === fa) && (!mine || p.pl === ME.id || p.stv === ME.id) && (!q || (p.name + " " + p.ort + " " + p.kalk_nr + " " + personName(p.pl) + " " + personName(p.stv) + " " + JSON.stringify(p.head)).toLowerCase().includes(q)));
     $("#pl").innerHTML = L.length ? L.map(p => `<a class="tile" href="#/p/${p.id}/positionen" style="text-decoration:none;color:inherit">
       <div class="spread"><span class="pill ${p.status === "auftrag" || p.status === "abgerechnet" ? "good" : p.status === "verloren" ? "bad" : "acc"}">${STATUS[p.status]}</span>${p.archived ? `<span class="pill">Archiv</span>` : ""}<span class="mono muted">${esc(p.kalk_nr)}</span></div>
       <div><h2>${esc(p.name)}</h2><div class="muted">${esc([p.ort, (p.head || {}).bauherr].filter(Boolean).join(" · "))}</div></div>
       <div class="stats"><div><b>${p.positionen}</b><span>Positionen</span></div><div><b>${p.typen}</b><span>Typen</span></div><div><b>${chf(p.total.flaeche)}</b><span>m²</span></div></div>
       <div class="spread"><span class="total">CHF ${chf(p.total.netto)}</span>${p.positionen ? `<span class="pill ${p.total.db_chf < 0 ? "bad" : "good"}">DB ${p.total.db_pct.toFixed(1)}%</span>` : ""}</div>
+      <span class="hint">${p.pl ? "PL " + esc(personName(p.pl)) : "ohne PL"}${p.stv ? " · Stv. " + esc(personName(p.stv)) : ""}${p.standort || p.abteilung ? " · " + esc([p.standort, p.abteilung].filter(Boolean).join(", ")) : ""}</span>
       <span class="hint">Zuletzt geändert ${when(p.updated_at)}${p.updated_by ? " von " + esc(p.updated_by) : ""}</span></a>`).join("")
       : `<div class="card empty muted">${list.length ? "Kein Projekt passt zum Filter." : "Noch keine Projekte. Lege das erste Projekt an und importiere danach das LV."}</div>`;
   };
   $("#pq").oninput = e => { q = e.target.value.toLowerCase(); draw(); };
   V.querySelectorAll("[data-s]").forEach(b => b.onclick = () => { st = b.dataset.s; V.querySelectorAll("[data-s]").forEach(x => x.setAttribute("aria-pressed", x === b)); draw(); });
   $("#arch").onchange = e => { sessionStorage.setItem("archiv", e.target.checked ? "1" : "0"); vProjekte(); };
+  $("#mine").onchange = e => { mine = e.target.checked; sessionStorage.setItem("mine", mine ? "1" : "0"); draw(); };
+  if ($("#fs")) $("#fs").onchange = e => { fs = e.target.value; sessionStorage.setItem("fs", fs); draw(); };
+  if ($("#fa")) $("#fa").onchange = e => { fa = e.target.value; sessionStorage.setItem("fa", fa); draw(); };
   if ($("#newp")) $("#newp").onclick = newProject;
   draw();
 }
@@ -613,9 +631,17 @@ function ansForm(el, s, ro, withCond, changed) {
 }
 
 /* ---------- Kopfdaten ---------- */
-function vKopfdaten() {
-  const V = shell("kopfdaten"), p = PROJ, h = p.head || {}, ro = !canEdit() ? "disabled" : "";
-  V.innerHTML = projHeader() + `<form class="card" id="kf"><div class="fields">
+async function vKopfdaten() {
+  await people();
+  const V = shell("kopfdaten"), p = PROJ, h = p.head || {}, ro = !canEdit() ? "disabled" : "", ra = canAssign(p) ? "" : "disabled";
+  const popt = cur => `<option value="0">–</option>` + PEOPLE.map(x => `<option value="${x.id}" ${x.id === cur ? "selected" : ""}>${esc(x.name)}</option>`).join("") + (cur && !personName(cur) ? `<option value="${cur}" selected>(inaktiv)</option>` : "");
+  V.innerHTML = projHeader() + `<form class="card" id="kf"><h3 style="margin-bottom:6px">Zuständigkeit und Berechtigung</h3>
+   <p class="hint" style="margin-bottom:10px">Das Projekt sehen: PL, Stellvertretung, wer es angelegt hat, Benutzer mit Sicht auf diesen Standort oder diese Abteilung, Geschäftsleitung und Administrator.${ra ? " Ändern können das nur PL, Stv. PL, Geschäftsleitung und Administrator." : ""}</p>
+   <div class="fields" style="margin-bottom:18px"><div class="field"><label for="k-pl">Projektleiter (PL)</label><select id="k-pl" ${ra}>${popt(p.pl)}</select></div>
+   <div class="field"><label for="k-stv">Stellvertretung PL</label><select id="k-stv" ${ra}>${popt(p.stv)}</select></div>
+   <div class="field"><label for="k-sto">Standort</label><input id="k-sto" list="k-stol" value="${esc(p.standort)}" ${ra}><datalist id="k-stol">${uniq(PEOPLE.map(x => x.standort)).map(x => `<option value="${esc(x)}">`).join("")}</datalist></div>
+   <div class="field"><label for="k-abt">Abteilung</label><input id="k-abt" list="k-abtl" value="${esc(p.abteilung)}" ${ra}><datalist id="k-abtl">${uniq(PEOPLE.map(x => x.abteilung)).map(x => `<option value="${esc(x)}">`).join("")}</datalist></div></div>
+   <h3 style="margin-bottom:10px">Projekt</h3><div class="fields">
    <div class="field wide"><label for="k-name">Projekt / Objekt</label><input id="k-name" value="${esc(p.name)}" required ${ro}></div>
    <div class="field"><label for="k-nr">Kalk-Nr.</label><input id="k-nr" value="${esc(p.kalk_nr)}" ${ro}></div><div class="field"><label for="k-ort">Ort</label><input id="k-ort" value="${esc(p.ort)}" ${ro}></div>
    <div class="field"><label for="k-st">Status</label><select id="k-st" ${ro}>${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${k === p.status ? "selected" : ""}>${v}</option>`).join("")}</select></div>
@@ -623,7 +649,7 @@ function vKopfdaten() {
    <div class="field wide"><label for="h-notiz">Notizen</label><input id="h-notiz" data-h="notiz" value="${esc(h.notiz || "")}" ${ro}></div></div>
    ${ro ? "" : `<div class="row" style="margin-top:14px"><button class="btn primary">Speichern</button><button class="btn" type="button" id="arch">${p.archived ? "Aus dem Archiv holen" : "Archivieren"}</button>${ME.role === "admin" ? `<button class="btn" type="button" id="delPr" style="color:var(--bad)">Projekt löschen</button>` : ""}</div>`}</form>`;
   if (ro) return;
-  $("#kf").onsubmit = e => { e.preventDefault(); p.name = $("#k-name").value; p.kalk_nr = $("#k-nr").value; p.ort = $("#k-ort").value; p.status = $("#k-st").value;
+  $("#kf").onsubmit = e => { e.preventDefault(); p.pl = +$("#k-pl").value; p.stv = +$("#k-stv").value; p.standort = $("#k-sto").value.trim(); p.abteilung = $("#k-abt").value.trim(); p.name = $("#k-name").value; p.kalk_nr = $("#k-nr").value; p.ort = $("#k-ort").value; p.status = $("#k-st").value;
     const nh = { ...h }; V.querySelectorAll("[data-h]").forEach(i => nh[i.dataset.h] = i.value); p.head = nh; saveProject().then(vKopfdaten); };
   $("#arch").onclick = () => { p.archived = !p.archived; saveProject().then(vKopfdaten); };
   if ($("#delPr")) $("#delPr").onclick = () => confirmDlg(`Projekt «${p.name}» mit allen Positionen endgültig löschen? Das lässt sich nur über eine Sicherung zurückholen.`, "Endgültig löschen", async () => {
@@ -640,29 +666,37 @@ async function vProtokoll() {
 /* ---------- Benutzer ---------- */
 async function vBenutzer() {
   PROJ = null; const V = shell("benutzer"); const us = await api("GET", "/api/benutzer");
-  const roles = { admin: "Administrator", kalkulation: "Kalkulation", verkauf: "Verkauf (nur lesen)" };
+  const roles = ROLES; PEOPLE = null;
+  const stl = uniq(us.map(u => u.standort)), abl = uniq(us.map(u => u.abteilung));
   V.innerHTML = `<div><div class="eyebrow">Administration</div><h1>Benutzer</h1><p class="muted">Nur angemeldete Benutzer haben Zugriff. Neue Benutzer müssen ihr Passwort bei der ersten Anmeldung ändern.</p></div>
-   <div class="tbl-wrap"><table><thead><tr><th>Name</th><th>Benutzername</th><th>Rolle</th><th>Aktiv</th><th></th></tr></thead><tbody>${us.map(u => `<tr>
+   <div class="tbl-wrap"><table><thead><tr><th>Name</th><th>Benutzername</th><th>Rolle</th><th>Standort</th><th>Abteilung</th><th>Sieht Projekte</th><th>Aktiv</th><th></th></tr></thead><tbody>${us.map(u => `<tr>
     <td><input data-u="${u.id}" data-f="name" value="${esc(u.name)}" aria-label="Name"></td><td class="mono">${esc(u.username)}</td>
     <td><select data-u="${u.id}" data-f="role" aria-label="Rolle">${Object.entries(roles).map(([k, v]) => `<option value="${k}" ${k === u.role ? "selected" : ""}>${v}</option>`).join("")}</select></td>
+    <td><input data-u="${u.id}" data-f="standort" list="stl" value="${esc(u.standort)}" aria-label="Standort" style="min-width:110px"></td>
+    <td><input data-u="${u.id}" data-f="abteilung" list="abl" value="${esc(u.abteilung)}" aria-label="Abteilung" style="min-width:110px"></td>
+    <td>${u.role === "admin" || u.role === "gl" ? `<span class="muted">alle (Rolle)</span>` : `<select data-u="${u.id}" data-f="sicht" aria-label="Sieht Projekte">${Object.entries(SICHT).map(([k, v]) => `<option value="${k}" ${k === u.sicht ? "selected" : ""}>${v}</option>`).join("")}</select>`}</td>
     <td><input type="checkbox" data-u="${u.id}" data-f="active" ${u.active ? "checked" : ""} aria-label="aktiv"></td>
     <td><button class="btn small" data-pw="${u.id}">Passwort zurücksetzen</button></td></tr>`).join("")}</tbody></table></div>
+   <datalist id="stl">${stl.map(x => `<option value="${esc(x)}">`).join("")}</datalist><datalist id="abl">${abl.map(x => `<option value="${esc(x)}">`).join("")}</datalist>
+   <p class="hint">Jeder sieht die Projekte, bei denen er PL oder Stellvertretung ist oder die er angelegt hat. «Sieht Projekte» erweitert das auf die ganze Abteilung, den ganzen Standort oder alle. Geschäftsleitung und Administrator sehen immer alles.</p>
    <form class="card" id="nu"><h3 style="margin-bottom:10px">Benutzer hinzufügen</h3><div class="fields">
     <div class="field"><label for="nu-n">Name</label><input id="nu-n" required></div><div class="field"><label for="nu-u">Benutzername</label><input id="nu-u" required autocomplete="off"></div>
     <div class="field"><label for="nu-r">Rolle</label><select id="nu-r">${Object.entries(roles).map(([k, v]) => `<option value="${k}" ${k === "kalkulation" ? "selected" : ""}>${v}</option>`).join("")}</select></div>
+    <div class="field"><label for="nu-s">Standort</label><input id="nu-s" list="stl"></div><div class="field"><label for="nu-a">Abteilung</label><input id="nu-a" list="abl"></div>
+    <div class="field"><label for="nu-v">Sieht Projekte</label><select id="nu-v">${Object.entries(SICHT).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></div>
     <div class="field"><label for="nu-p">Startpasswort</label><input id="nu-p" class="mono" required minlength="10"></div></div>
     <div class="err" id="nu-e"></div><button class="btn primary">Hinzufügen</button></form>`;
   const rnd = () => Array.from(crypto.getRandomValues(new Uint8Array(9)), b => "abcdefghjkmnpqrstuvwxyz23456789"[b % 31]).join("");
   $("#nu-p").value = rnd();
   V.querySelectorAll("[data-u]").forEach(el => el.onchange = async () => { const id = +el.dataset.u, u = us.find(x => x.id === id);
     u[el.dataset.f] = el.type === "checkbox" ? el.checked : el.value;
-    try { await api("PUT", `/api/benutzer/${id}`, { name: u.name, role: u.role, active: u.active }); toast("Gespeichert."); } catch (e) { fail(e); vBenutzer(); } });
+    try { await api("PUT", `/api/benutzer/${id}`, { name: u.name, role: u.role, active: u.active, standort: u.standort, abteilung: u.abteilung, sicht: u.sicht }); toast("Gespeichert."); } catch (e) { fail(e); vBenutzer(); } });
   V.querySelectorAll("[data-pw]").forEach(b => b.onclick = async () => { const pw = rnd();
     try { await api("POST", `/api/benutzer/${b.dataset.pw}/passwort`, { password: pw }); const d = $("#dlg");
       d.innerHTML = `<form method="dialog" style="display:flex;flex-direction:column;gap:12px"><h3>Neues Startpasswort</h3><p class="mono" style="font-size:1.3rem;user-select:all">${pw}</p><p class="hint">Gib es der Person persönlich weiter. Sie muss es bei der Anmeldung ändern.</p><button class="btn primary">OK</button></form>`; d.showModal(); }
     catch (e) { fail(e); } });
   $("#nu").onsubmit = async e => { e.preventDefault();
-    try { await api("POST", "/api/benutzer", { name: $("#nu-n").value, username: $("#nu-u").value, role: $("#nu-r").value, password: $("#nu-p").value });
+    try { await api("POST", "/api/benutzer", { name: $("#nu-n").value, username: $("#nu-u").value, role: $("#nu-r").value, password: $("#nu-p").value, standort: $("#nu-s").value, abteilung: $("#nu-a").value, sicht: $("#nu-v").value });
       toast(`Benutzer angelegt. Startpasswort: ${$("#nu-p").value}`); vBenutzer(); } catch (err) { $("#nu-e").textContent = err.message; } };
 }
 
@@ -688,7 +722,7 @@ async function route() {
       if (v === "abschluss") return await vAbschluss(h[3]);
       if (v === "detailbudget") return vDetail(h[3]);
       if (v === "ansaetze") return vAnsaetze();
-      if (v === "kopfdaten") return vKopfdaten();
+      if (v === "kopfdaten") return await vKopfdaten();
       if (v === "protokoll") return await vProtokoll();
       return vPositionen();
     }

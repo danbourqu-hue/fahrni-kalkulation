@@ -4,6 +4,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -60,24 +61,25 @@ func (s *Server) Handler() http.Handler {
 
 	m.Handle("GET /api/projekte", s.auth(s.listProjects, false))
 	m.Handle("POST /api/projekte", s.auth(s.createProject, true))
-	m.Handle("GET /api/projekte/{id}", s.auth(s.getProject, false))
-	m.Handle("PUT /api/projekte/{id}", s.auth(s.updateProject, true))
-	m.Handle("DELETE /api/projekte/{id}", s.auth(s.deleteProject, true))
-	m.Handle("GET /api/projekte/{id}/positionen", s.auth(s.listPositions, false))
-	m.Handle("POST /api/projekte/{id}/positionen", s.auth(s.addPosition, true))
-	m.Handle("POST /api/projekte/{id}/import/lv", s.auth(s.importLV, true))
-	m.Handle("POST /api/projekte/{id}/import/kalkulation", s.auth(s.importKalk, true))
-	m.Handle("GET /api/projekte/{id}/total", s.auth(s.totals, false))
-	m.Handle("GET /api/projekte/{id}/einkauf.xlsx", s.auth(s.einkaufXLSX, false))
-	m.Handle("GET /api/projekte/{id}/protokoll", s.auth(s.audit, false))
-	m.Handle("PUT /api/positionen/{id}", s.auth(s.updatePosition, true))
-	m.Handle("DELETE /api/positionen/{id}", s.auth(s.deletePosition, true))
-	m.Handle("POST /api/positionen/{id}/uebertragen", s.auth(s.copyCalc, true))
+	m.Handle("GET /api/projekte/{id}", s.auth(s.proj(s.getProject), false))
+	m.Handle("PUT /api/projekte/{id}", s.auth(s.proj(s.updateProject), true))
+	m.Handle("DELETE /api/projekte/{id}", s.auth(s.proj(s.deleteProject), true))
+	m.Handle("GET /api/projekte/{id}/positionen", s.auth(s.proj(s.listPositions), false))
+	m.Handle("POST /api/projekte/{id}/positionen", s.auth(s.proj(s.addPosition), true))
+	m.Handle("POST /api/projekte/{id}/import/lv", s.auth(s.proj(s.importLV), true))
+	m.Handle("POST /api/projekte/{id}/import/kalkulation", s.auth(s.proj(s.importKalk), true))
+	m.Handle("GET /api/projekte/{id}/total", s.auth(s.proj(s.totals), false))
+	m.Handle("GET /api/projekte/{id}/einkauf.xlsx", s.auth(s.proj(s.einkaufXLSX), false))
+	m.Handle("GET /api/projekte/{id}/protokoll", s.auth(s.proj(s.audit), false))
+	m.Handle("PUT /api/positionen/{id}", s.auth(s.posn(s.updatePosition), true))
+	m.Handle("DELETE /api/positionen/{id}", s.auth(s.posn(s.deletePosition), true))
+	m.Handle("POST /api/positionen/{id}/uebertragen", s.auth(s.posn(s.copyCalc), true))
 
 	m.Handle("GET /api/vorlage", s.auth(s.getTemplate, false))
 	m.Handle("PUT /api/vorlage", s.auth(s.putTemplate, true))
 
 	m.Handle("GET /api/benutzer", s.auth(s.listUsers, false))
+	m.Handle("GET /api/personen", s.auth(s.listPeople, false))
 	m.Handle("POST /api/benutzer", s.auth(s.createUser, true))
 	m.Handle("PUT /api/benutzer/{id}", s.auth(s.updateUser, true))
 	m.Handle("POST /api/benutzer/{id}/passwort", s.auth(s.resetPassword, true))
@@ -97,6 +99,46 @@ func secHeaders(h http.Handler) http.Handler {
 		}
 		h.ServeHTTP(w, r)
 	})
+}
+
+// proj lässt nur Benutzer durch, die das Projekt {id} sehen dürfen. Fremde Projekte gelten als nicht vorhanden.
+func (s *Server) proj(h handler) handler {
+	return func(w http.ResponseWriter, r *http.Request, u store.User) error {
+		id, err := pathID(r)
+		if err != nil {
+			return err
+		}
+		p, err := s.st.Project(id)
+		if err != nil {
+			return err
+		}
+		if !u.CanSee(p) {
+			return store.ErrNotFound
+		}
+		return h(w, r, u)
+	}
+}
+
+// posn prüft dasselbe für Routen mit einer Positions-ID.
+func (s *Server) posn(h handler) handler {
+	return func(w http.ResponseWriter, r *http.Request, u store.User) error {
+		id, err := pathID(r)
+		if err != nil {
+			return err
+		}
+		ps, err := s.st.Position(id)
+		if err != nil {
+			return err
+		}
+		p, err := s.st.Project(ps.ProjectID)
+		if err != nil {
+			return err
+		}
+		if !u.CanSee(p) {
+			return store.ErrNotFound
+		}
+		return h(w, r, u)
+	}
 }
 
 // auth prüft die Sitzung; write=true verlangt Schreibrechte und schützt gegen fremde Seiten (CSRF).
@@ -233,7 +275,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request, u store.User) error {
-	return writeJSON(w, map[string]any{"user": u, "roles": store.Roles, "statuses": store.Statuses, "defaults": calc.DefaultSettings()})
+	return writeJSON(w, map[string]any{"user": u, "roles": store.Roles, "sichten": store.Sichten, "statuses": store.Statuses, "defaults": calc.DefaultSettings()})
 }
 
 func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, u store.User) error {
@@ -284,6 +326,9 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request, u store.Us
 	}
 	out := []projectSummary{}
 	for _, p := range ps {
+		if !u.CanSee(p) {
+			continue
+		}
 		sm, err := s.summarize(p)
 		if err != nil {
 			return err
@@ -327,6 +372,22 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, u store.U
 		return err
 	}
 	p.ID = id
+	old, err := s.st.Project(id)
+	if err != nil {
+		return err
+	}
+	if old.PL != p.PL || old.Stv != p.Stv || old.Standort != strings.TrimSpace(p.Standort) || old.Abteilung != strings.TrimSpace(p.Abteilung) {
+		if !(u.Role == "admin" || u.Role == "gl" || u.ID == old.PL || u.ID == old.Stv) {
+			return forbidden("PL, Stellvertretung, Standort und Abteilung ändern nur PL, Stv. PL, Geschäftsleitung oder Administrator")
+		}
+		if p.PL == 0 {
+			return bad("Bitte einen Projektleiter wählen")
+		}
+	}
+	p.CreatedBy = old.CreatedBy
+	if !u.CanSee(p) {
+		return bad("Mit dieser Zuteilung würdest du das Projekt selbst nicht mehr sehen. Trage dich als PL oder Stv. ein oder frage die Geschäftsleitung.")
+	}
 	out, err := s.st.UpdateProject(p, u)
 	if err != nil {
 		return err
@@ -590,16 +651,46 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request, u store.User)
 	return writeJSON(w, us)
 }
 
+// listPeople liefert die aktiven Benutzer für die Auswahl von PL und Stellvertretung.
+func (s *Server) listPeople(w http.ResponseWriter, r *http.Request, u store.User) error {
+	us, err := s.st.Users()
+	if err != nil {
+		return err
+	}
+	type person struct {
+		ID        int64  `json:"id"`
+		Name      string `json:"name"`
+		Standort  string `json:"standort"`
+		Abteilung string `json:"abteilung"`
+	}
+	out := []person{}
+	for _, x := range us {
+		if x.Active {
+			out = append(out, person{x.ID, x.Name, x.Standort, x.Abteilung})
+		}
+	}
+	return writeJSON(w, out)
+}
+
 func (s *Server) createUser(w http.ResponseWriter, r *http.Request, u store.User) error {
 	if u.Role != "admin" {
 		return forbidden("Nur für Administratoren")
 	}
-	var in struct{ Username, Name, Role, Password string }
+	var in struct{ Username, Name, Role, Password, Standort, Abteilung, Sicht string }
 	if err := readJSON(r, &in); err != nil {
 		return err
 	}
+	if in.Sicht == "" {
+		in.Sicht = "eigene"
+	}
+	if _, ok := store.Sichten[in.Sicht]; !ok {
+		return bad("unbekannte Sicht")
+	}
 	nu, err := s.st.CreateUser(in.Username, in.Name, in.Password, in.Role, true)
 	if err != nil {
+		return bad(err.Error())
+	}
+	if err := s.st.UpdateUser(nu.ID, nu.Name, nu.Role, true, in.Standort, in.Abteilung, in.Sicht); err != nil {
 		return bad(err.Error())
 	}
 	s.st.Audit(u.ID, 0, "benutzer", nu.ID, "angelegt", nu.Username+" ("+nu.Role+")")
@@ -615,8 +706,8 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, u store.User
 		return err
 	}
 	var in struct {
-		Name, Role string
-		Active     bool
+		Name, Role, Standort, Abteilung, Sicht string
+		Active                                 bool
 	}
 	if err := readJSON(r, &in); err != nil {
 		return err
@@ -624,10 +715,13 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, u store.User
 	if id == u.ID && (in.Role != "admin" || !in.Active) {
 		return bad("Du kannst dir die Administrator-Rolle nicht selbst wegnehmen")
 	}
-	if err := s.st.UpdateUser(id, in.Name, in.Role, in.Active); err != nil {
+	if in.Sicht == "" {
+		in.Sicht = "eigene"
+	}
+	if err := s.st.UpdateUser(id, in.Name, in.Role, in.Active, in.Standort, in.Abteilung, in.Sicht); err != nil {
 		return bad(err.Error())
 	}
-	s.st.Audit(u.ID, 0, "benutzer", id, "geändert", in.Role)
+	s.st.Audit(u.ID, 0, "benutzer", id, "geändert", fmt.Sprintf("%s, Sicht %s, Standort %q, Abteilung %q", in.Role, in.Sicht, in.Standort, in.Abteilung))
 	return writeJSON(w, map[string]bool{"ok": true})
 }
 
