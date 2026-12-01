@@ -91,9 +91,9 @@ function showChangePw(forced) {
 /* ---------- Gerüst ---------- */
 function shell(active) {
   const p = PROJ;
-  const pl = p ? [["positionen", "01", "Positionen"], ["erfassung", "02", "Positionserfassung"], ["abschluss", "03", "Abschluss & Budget"], ["offerte", "04", "Offerte"], ["ansaetze", "05", "Ansätze"], ["kopfdaten", "06", "Kopfdaten"], ["protokoll", "07", "Protokoll"]] : [];
+  const pl = p ? [["cockpit", "◔", "Projekt-Dashboard"], ["positionen", "01", "Positionen"], ["erfassung", "02", "Positionserfassung"], ["abschluss", "03", "Abschluss & Budget"], ["offerte", "04", "Offerte"], ["ansaetze", "05", "Ansätze"], ["kopfdaten", "06", "Kopfdaten"], ["protokoll", "07", "Protokoll"]] : [];
   root.innerHTML = `<div class="app"><nav class="side" aria-label="Navigation">${logo("Kalkulation")}
-   <div class="navlist"><a href="#/projekte" aria-current="${active === "projekte" ? "page" : "false"}"><span class="step">00</span>Projekte</a><a href="#/vorlage" aria-current="${active === "vorlage" ? "page" : "false"}"><span class="step">⧉</span>Projektvorlage</a>
+   <div class="navlist"><a href="#/projekte" aria-current="${active === "projekte" ? "page" : "false"}"><span class="step">00</span>Projekte</a><a href="#/dashboard" aria-current="${active === "dashboard" ? "page" : "false"}"><span class="step">◔</span>Dashboard</a><a href="#/vorlage" aria-current="${active === "vorlage" ? "page" : "false"}"><span class="step">⧉</span>Projektvorlage</a>
    ${pl.length ? `<div class="sep"></div>` + pl.map(([k, s, n]) => `<a href="#/p/${p.id}/${k}" aria-current="${active === k ? "page" : "false"}"><span class="step">${s}</span>${n}</a>`).join("") : ""}
    ${ME.role === "admin" ? `<div class="sep"></div><a href="#/benutzer" aria-current="${active === "benutzer" ? "page" : "false"}"><span class="step">⚙</span>Benutzer</a>` : ""}</div>
    <div class="foot">${esc(ME.name)} · ${esc({ admin: "Administrator", gl: "Geschäftsleitung", kalkulation: "Kalkulation", verkauf: "Verkauf (lesen)" }[ME.role])}<br>
@@ -630,6 +630,118 @@ async function printBudget(D, T) {
   if (img && !img.complete) { img.onload = img.onerror = go; } else go();
 }
 
+/* ---------- Dashboard ---------- */
+// Diagramme ohne fremde Bibliothek: Balken als HTML, Werte im Tooltip und als Beschriftung.
+const DONE = ["auftrag", "abgerechnet"];
+const nPr = n => n === 1 ? "1 Projekt" : n + " Projekte";
+const kchf = v => Math.abs(v) >= 1e6 ? chf(v / 1e6, 2) + " Mio." : Math.abs(v) >= 1e4 ? chf(v / 1e3) + "k" : chf(v);
+function tile(label, value, sub) { return `<div class="dtile"><div class="dl">${esc(label)}</div><div class="dv">${value}</div>${sub ? `<div class="ds">${sub}</div>` : ""}</div>`; }
+// rows: { l: Beschriftung, v: Wert, t: Wert-Text, tip, href, neg }
+function hbars(rows, empty = "Keine Daten.") {
+  rows = rows.filter(r => r.v);
+  if (!rows.length) return `<p class="muted">${esc(empty)}</p>`;
+  const max = Math.max(...rows.map(r => Math.abs(r.v))), hasNeg = rows.some(r => r.v < 0);
+  return `<div class="hb${hasNeg ? " hb-neg" : ""}" role="table">${rows.map(r => {
+    const w = Math.max(.5, Math.abs(r.v) / max * (hasNeg ? 50 : 100));
+    const bar = `<span class="hb-bar${r.v < 0 ? " neg" : ""}" style="width:${w}%;${hasNeg ? (r.v < 0 ? `margin-left:${50 - w}%` : "margin-left:50%") : ""}"></span>`;
+    const lab = r.href ? `<a href="${r.href}">${esc(r.l)}</a>` : esc(r.l);
+    return `<div class="hb-row" role="row" data-tip="${esc(r.tip || r.l + ": " + r.t)}"><span class="hb-l" role="cell">${lab}</span><span class="hb-track" role="presentation">${bar}</span><span class="hb-v" role="cell">${r.v < 0 ? "⚠ " : ""}${esc(r.t)}</span></div>`;
+  }).join("")}</div>`;
+}
+// cols: { l: Beschriftung unten, v, t, tip }
+function vcols(cols, empty = "Keine Daten.") {
+  if (!cols.some(c => c.v)) return `<p class="muted">${esc(empty)}</p>`;
+  const max = Math.max(...cols.map(c => c.v));
+  return `<div class="vc">${cols.map(c => `<div class="vc-col" data-tip="${esc(c.tip || c.l + ": " + c.t)}"><span class="vc-v">${c.v ? esc(c.t) : ""}</span><span class="vc-bar" style="height:${c.v ? Math.max(2, c.v / max * 100) : 0}%"></span><span class="vc-l">${esc(c.l)}</span></div>`).join("")}</div>`;
+}
+function chartCard(title, sub, body, wide) { return `<section class="card dchart${wide ? " wide" : ""}"><h3>${esc(title)}</h3>${sub ? `<p class="hint">${sub}</p>` : ""}${body}</section>`; }
+function tipLayer(V) {
+  let tip = $("#dtip"); if (!tip) { tip = document.createElement("div"); tip.id = "dtip"; tip.setAttribute("role", "tooltip"); document.body.appendChild(tip); }
+  tip.hidden = true;
+  V.onmousemove = e => { const t = e.target.closest("[data-tip]"); if (!t) { tip.hidden = true; return; }
+    tip.textContent = t.dataset.tip; tip.hidden = false; const x = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8); tip.style.left = x + "px"; tip.style.top = (e.clientY + 16) + "px"; };
+  V.onmouseleave = () => tip.hidden = true;
+}
+function hoursOf(T, s) {
+  const r = LABOR.map(l => ({ l: l.n, v: T.hours?.[l.k] || 0 }));
+  r.push({ l: "TB / AVOR", v: s?.rates?.tb ? T.tb / s.rates.tb : 0 });
+  return r;
+}
+
+async function vDashboard() {
+  PROJ = null; const V = shell("dashboard");
+  V.innerHTML = `<p class="muted">Lade Dashboard …</p>`;
+  const [all, offers] = await Promise.all([api("GET", "/api/projekte?archiv=1"), api("GET", "/api/offerten"), people()]);
+  let f = { sto: "", sel: "aktiv" };
+  try { f = { ...f, ...JSON.parse(sessionStorage.getItem("dash") || "{}") }; } catch (e) { }
+  const stos = uniq(all.map(p => p.standort).filter(Boolean));
+  const SEL = { aktiv: ["Offen (Grobofferte bis Offeriert)", ["grobofferte", "kalkulation", "offeriert"]], offeriert: ["Offeriert", ["offeriert"]], auftrag: ["Aufträge (Auftrag, Abgerechnet)", DONE], alle: ["Alle ausser Verloren", ["grobofferte", "kalkulation", "offeriert", "auftrag", "abgerechnet"]] };
+  const draw = () => {
+    sessionStorage.setItem("dash", JSON.stringify(f));
+    const P = all.filter(p => !f.sto || p.standort === f.sto), vis = new Set(P.map(p => p.id));
+    const by = st => P.filter(p => p.status === st), net = L => L.reduce((a, p) => a + p.total.netto, 0);
+    const open = P.filter(p => ["grobofferte", "kalkulation", "offeriert"].includes(p.status)), done = P.filter(p => DONE.includes(p.status)), lost = by("verloren");
+    const hit = done.length + lost.length ? done.length / (done.length + lost.length) * 100 : null;
+    const hitV = net(done) + net(lost) ? net(done) / (net(done) + net(lost)) * 100 : null;
+    const S2 = P.filter(p => SEL[f.sel][1].includes(p.status));
+    const sN = net(S2), sDB = S2.reduce((a, p) => a + p.total.db_chf, 0);
+    // Offerten der letzten 12 Monate
+    const now = new Date(), months = [];
+    for (let i = 11; i >= 0; i--) { const d = new Date(now.getFullYear(), now.getMonth() - i, 1); months.push({ k: d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"), l: d.toLocaleDateString("de-CH", { month: "short" }).replace(".", ""), y: d.getFullYear(), v: 0, n: 0 }); }
+    offers.filter(o => vis.has(o.project_id)).forEach(o => { const m = months.find(m => m.k === String(o.created_at).slice(0, 7)); if (m) { m.v += o.netto; m.n++; } });
+    const groups = {}; S2.forEach(p => Object.entries(p.total.by_group || {}).forEach(([k, v]) => groups[k] = (groups[k] || 0) + v));
+    const hrs = {}; S2.forEach(p => hoursOf(p.total, p.settings).forEach(h => hrs[h.l] = (hrs[h.l] || 0) + h.v));
+    const top = [...S2].sort((a, b) => b.total.netto - a.total.netto).slice(0, 10);
+    const pname = p => [p.kalk_nr, p.name].filter(Boolean).join(" · ");
+    V.innerHTML = `<div class="spread"><div><h1>Dashboard</h1><div class="muted">Alle Projekte, die du sehen darfst, auch archivierte. Beträge netto exkl. MWST.</div></div></div>
+     <div class="row dfilter"><label class="field"><span class="hint">Standort</span><select id="d-sto"><option value="">Alle Standorte</option>${stos.map(x => `<option ${x === f.sto ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></label>
+      <label class="field"><span class="hint">Auswahl für die Diagramme unten</span><select id="d-sel">${Object.entries(SEL).map(([k, v]) => `<option value="${k}" ${k === f.sel ? "selected" : ""}>${esc(v[0])}</option>`).join("")}</select></label></div>
+     <div class="dtiles">${tile("Offen in Bearbeitung", "CHF " + kchf(net(open)), nPr(open.length))}${tile("Davon offeriert", "CHF " + kchf(net(by("offeriert"))), nPr(by("offeriert").length))}
+      ${tile("Aufträge", "CHF " + kchf(net(done)), nPr(done.length))}${tile("Trefferquote", hit == null ? "–" : hit.toFixed(0) + " %", hitV == null ? "noch keine Entscheide" : `nach Betrag ${hitV.toFixed(0)} % · ${done.length} gewonnen, ${lost.length} verloren`)}
+      ${tile("Ø DB " + SEL[f.sel][0].split(" (")[0], sN ? (sDB / sN * 100).toFixed(1) + " %" : "–", sN ? "CHF " + kchf(sDB) + " auf " + nPr(S2.length) : "")}</div>
+     <div class="dgrid">
+      ${chartCard("Volumen nach Status", "Summe netto pro Projektstand, Anzahl Projekte im Tooltip.", hbars(Object.keys(STATUS).map(k => ({ l: STATUS[k], v: net(by(k)), t: kchf(net(by(k))), tip: `${STATUS[k]}: CHF ${chf(net(by(k)))} · ${nPr(by(k).length)}` }))))}
+      ${chartCard("Offerten pro Monat", "Eingefrorene Offertstände der letzten 12 Monate, netto.", vcols(months.map(m => ({ l: m.l, v: m.v, t: kchf(m.v), tip: `${m.l} ${m.y}: ${m.n} Offerte(n), CHF ${chf(m.v)}` })), "Noch keine Offerte erstellt."))}
+      ${chartCard("Grösste Projekte", esc(SEL[f.sel][0]) + ", Top 10 nach Netto. Klick öffnet das Projekt.", hbars(top.map(p => ({ l: pname(p), v: p.total.netto, t: kchf(p.total.netto), href: `#/p/${p.id}/cockpit`, tip: `${pname(p)} · ${STATUS[p.status]} · CHF ${chf(p.total.netto)}` }))))}
+      ${chartCard("Deckungsbeitrag je Projekt", esc(SEL[f.sel][0]) + ", gleiche Projekte. ⚠ = negativer DB.", hbars(top.map(p => ({ l: pname(p), v: p.total.db_pct || (p.total.netto ? 0.0001 : 0), t: p.total.db_pct.toFixed(1) + " %", href: `#/p/${p.id}/cockpit`, tip: `${pname(p)}: DB CHF ${chf(p.total.db_chf)} = ${p.total.db_pct.toFixed(1)} % vom Netto` }))))}
+      ${chartCard("Stunden nach Bereich", esc(SEL[f.sel][0]) + ", kumuliert. Hilft bei der Planung der Kapazität.", hbars(Object.entries(hrs).map(([l, v]) => ({ l, v, t: chf(v) + " h" }))))}
+      ${chartCard("Material und Fremdleistungen nach Konto", esc(SEL[f.sel][0]) + ", kumuliert.", hbars(GROUPS.map(g => ({ l: g.konto, v: groups[g.k] || 0, t: kchf(groups[g.k] || 0), tip: `${g.konto}: CHF ${chf(groups[g.k] || 0)}` })).sort((a, b) => b.v - a.v)))}
+     </div>`;
+    $("#d-sto").onchange = e => { f.sto = e.target.value; draw(); };
+    $("#d-sel").onchange = e => { f.sel = e.target.value; draw(); };
+  };
+  draw(); tipLayer(V);
+}
+
+async function vCockpit() {
+  const V = shell("cockpit"), p = PROJ, s = S();
+  V.innerHTML = projHeader() + `<p class="muted">Rechne …</p>`;
+  const [{ total: T }, offers] = await Promise.all([api("GET", `/api/projekte/${p.id}/total`), api("GET", `/api/projekte/${p.id}/offerten`)]);
+  const pct = v => T.netto ? (v / T.netto * 100).toFixed(1) + " %" : "";
+  const mat = Object.values(T.by_group || {}).reduce((a, v) => a + v, 0) + T.zuschlaege;
+  const labor = LABOR.map(l => ({ l: l.n, v: T.arbeit_chf?.[l.k] || 0 }));
+  const split = [{ l: "Material und Fremdleistungen", v: mat }, ...labor, { l: "TB / AVOR", v: T.tb }, { l: "Transport / Kran", v: T.transport }, { l: "Betrieb + Finanzkosten", v: T.finanz }, { l: "Deckungsbeitrag", v: T.db_chf }]
+    .map(r => ({ ...r, t: kchf(r.v) + " · " + pct(r.v), tip: `${r.l}: CHF ${chf(r.v)} = ${pct(r.v)} vom Netto` }));
+  const hrs = hoursOf(T, s), hT = hrs.reduce((a, h) => a + h.v, 0);
+  const typ = new Map(); POS.forEach(q => { const k = q.typ || "ohne Typ"; const c = calcP(q); const e = typ.get(k) || { l: k + (q.typtitle ? " · " + q.typtitle : ""), v: 0, n: 0 }; e.v += c.gp; e.n += +q.stk || 0; typ.set(k, e); });
+  const typs = [...typ.values()].sort((a, b) => b.v - a.v), rest = typs.slice(12).reduce((a, e) => a + e.v, 0);
+  const typRows = typs.slice(0, 12).map(e => ({ l: e.l, v: e.v, t: kchf(e.v), tip: `${e.l}: ${chf(e.n)} Stk., CHF ${chf(e.v)} brutto` }));
+  if (rest) typRows.push({ l: `Übrige ${typs.length - 12} Typen`, v: rest, t: kchf(rest) });
+  V.innerHTML = projHeader() + `<div class="dtiles">${tile("Netto exkl. MWST", "CHF " + kchf(T.netto), "inkl. MWST CHF " + kchf(T.inkl))}
+    ${tile("Deckungsbeitrag", T.netto ? T.db_pct.toFixed(1) + " %" : "–", "CHF " + kchf(T.db_chf) + (s.db ? ` · kalkuliert ${s.db} %` : ""))}
+    ${tile("Stunden total", chf(hT) + " h", hrs.filter(h => h.v).map(h => h.l.split(" ")[0] + " " + chf(h.v)).join(" · "))}
+    ${tile("Positionen", chf(POS.length), `${chf(T.stueck)} Stk. · ${chf(T.flaeche)} m²`)}
+    ${tile("Offertstände", offers.length ? "Nr. " + offers[0].nr : "–", offers.length ? `letzte am ${esc(when(offers[0].created_at))}` : "noch keine Offerte erstellt")}</div>
+   <div class="dgrid">
+    ${chartCard("Wohin das Netto geht", "Kosten und Deckungsbeitrag in CHF und Anteil vom Netto.", hbars(split))}
+    ${chartCard("Stunden nach Bereich", "Kalkulierte Stunden für das ganze Projekt.", hbars(hrs.map(h => ({ ...h, t: chf(h.v) + " h" }))))}
+    ${chartCard("Brutto nach Typ", "Die 12 grössten Typen, Rest zusammengefasst.", hbars(typRows))}
+    ${chartCard("Material und Fremdleistungen nach Konto", "", hbars(GROUPS.map(g => ({ l: g.konto, v: T.by_group?.[g.k] || 0, t: kchf(T.by_group?.[g.k] || 0) + " · " + pct(T.by_group?.[g.k] || 0), tip: `${g.konto}: CHF ${chf(T.by_group?.[g.k] || 0)}` })).sort((a, b) => b.v - a.v)))}
+    ${offers.length > 1 ? chartCard("Verlauf der Offertstände", "Netto je eingefrorener Offerte.", vcols([...offers].reverse().map(o => ({ l: "Nr. " + o.nr, v: o.netto, t: kchf(o.netto), tip: `Offerte Nr. ${o.nr} vom ${when(o.created_at)}: CHF ${chf(o.netto)}` }))), true) : ""}
+   </div>`;
+  tipLayer(V);
+}
+
 /* ---------- Offerte ---------- */
 // Brief und Zusammenstellung wie die bisherigen Fahrni-Offerten. Interne Zahlen kommen nicht hinein.
 const OFF_FIELDS = [["sachbearbeiter", "Es schreibt Ihnen", 0], ["bereich", "Geschäftsbereich", 0], ["kontakt", "Kontakt (E-Mail, Telefon)", 2], ["ort", "Ort vor dem Datum", 0],
@@ -879,6 +991,7 @@ async function route() {
     if (h[0] === "passwort") return showChangePw(false);
     if (h[0] === "benutzer" && ME.role === "admin") return await vBenutzer();
     if (h[0] === "vorlage") return await vVorlage();
+    if (h[0] === "dashboard") return await vDashboard();
     if (h[0] === "p" && h[1]) {
       const id = +h[1];
       if (!PROJ || PROJ.id !== id || h[2] === "positionen") await loadProject(id);
@@ -886,6 +999,7 @@ async function route() {
       if (v === "erfassung") return vErfassung(h[3]);
       if (v === "abschluss") return await vAbschluss(h[3]);
       if (v === "detailbudget") return vDetail(h[3]);
+      if (v === "cockpit") return await vCockpit();
       if (v === "offerte") return await vOfferte();
       if (v === "ansaetze") return vAnsaetze();
       if (v === "kopfdaten") return await vKopfdaten();

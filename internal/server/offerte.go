@@ -157,3 +157,28 @@ func (s *Server) getOffer(w http.ResponseWriter, r *http.Request, u store.User) 
 	}
 	return writeJSON(w, o)
 }
+
+// allOffers liefert die Offertstände aller Projekte, die der Benutzer sehen darf (Dashboard).
+func (s *Server) allOffers(w http.ResponseWriter, r *http.Request, u store.User) error {
+	ps, err := s.st.Projects(true)
+	if err != nil {
+		return err
+	}
+	vis := map[int64]bool{}
+	for _, p := range ps {
+		if u.CanSee(p) {
+			vis[p.ID] = true
+		}
+	}
+	os, err := s.st.AllOffers()
+	if err != nil {
+		return err
+	}
+	out := []store.Offer{}
+	for _, o := range os {
+		if vis[o.ProjectID] {
+			out = append(out, o)
+		}
+	}
+	return writeJSON(w, out)
+}

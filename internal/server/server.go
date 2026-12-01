@@ -76,6 +76,7 @@ func (s *Server) Handler() http.Handler {
 	m.Handle("GET /api/projekte/{id}/offerten", s.auth(s.proj(s.listOffers), false))
 	m.Handle("POST /api/projekte/{id}/offerten", s.auth(s.proj(s.createOffer), true))
 	m.Handle("GET /api/projekte/{id}/offerten/{oid}", s.auth(s.proj(s.getOffer), false))
+	m.Handle("GET /api/offerten", s.auth(s.allOffers, false))
 	m.Handle("PUT /api/positionen/{id}", s.auth(s.posn(s.updatePosition), true))
 	m.Handle("DELETE /api/positionen/{id}", s.auth(s.posn(s.deletePosition), true))
 	m.Handle("POST /api/positionen/{id}/uebertragen", s.auth(s.posn(s.copyCalc), true))

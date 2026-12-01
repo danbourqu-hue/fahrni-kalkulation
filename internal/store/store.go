@@ -914,6 +914,25 @@ func (s *Store) Offers(projectID int64) ([]Offer, error) {
 	return out, rows.Err()
 }
 
+// AllOffers liefert alle Offertstände ohne Inhalt, für das Dashboard.
+func (s *Store) AllOffers() ([]Offer, error) {
+	rows, err := s.db.Query(`SELECT o.id,o.project_id,o.nr,o.created_at,COALESCE(u.name,''),o.netto,o.inkl FROM offers o
+		LEFT JOIN users u ON u.id=o.created_by ORDER BY o.created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Offer{}
+	for rows.Next() {
+		var o Offer
+		if err := rows.Scan(&o.ID, &o.ProjectID, &o.Nr, &o.CreatedAt, &o.CreatedBy, &o.Netto, &o.Inkl); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) Offer(id int64) (Offer, error) {
 	var o Offer
 	var data string
