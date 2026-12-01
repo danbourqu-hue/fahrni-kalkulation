@@ -91,6 +91,41 @@ type Settings struct {
 	Zuschlaege    []Zuschlag         `json:"zuschlaege"`
 	Regie         *Regie             `json:"regie,omitempty"`
 	Detailbudgets []Detailbudget     `json:"detailbudgets,omitempty"`
+	Offerte       *OfferText         `json:"offerte,omitempty"`
+}
+
+// OfferText sind Briefangaben und Textbausteine der Offerte, aufgebaut wie der Fahrni-Brief:
+// Seite 1 Brief, danach die Zusammenstellung. Sie gehören zum Projekt; Sachbearbeiter,
+// Unterschriften und Bausteine kommen aus der Projektvorlage.
+type OfferText struct {
+	Sachbearbeiter string `json:"sachbearbeiter"` // «Es schreibt Ihnen»
+	Bereich        string `json:"bereich"`        // Geschäftsbereich
+	Kontakt        string `json:"kontakt"`        // E-Mail und Telefon, eine Angabe pro Zeile
+	Ort            string `json:"ort"`            // Ort vor dem Datum, z. B. «Lyss»
+	Empfaenger     string `json:"empfaenger"`     // Adressblock
+	Objekt         string `json:"objekt"`
+	Betreff        string `json:"betreff"`
+	Anrede         string `json:"anrede"`
+	Brieftext      string `json:"brieftext"`
+	Gruss          string `json:"gruss"`
+	Unterschrift1  string `json:"unterschrift1"`
+	Funktion1      string `json:"funktion1"`
+	Unterschrift2  string `json:"unterschrift2"`
+	Funktion2      string `json:"funktion2"`
+	Bemerkungen    string `json:"bemerkungen"` // optional unter der Zusammenstellung (Konditionen, Vorbehalte)
+	MitMassen      bool   `json:"mit_massen"`  // Breite × Höhe in der Beschreibung
+	MitOrt         bool   `json:"mit_ort"`     // Ort / Bemerkung der Position in der Beschreibung
+}
+
+// DefaultOfferte sind die Startwerte der Textbausteine.
+func DefaultOfferte() *OfferText {
+	return &OfferText{
+		Ort:       "Lyss",
+		Anrede:    "Sehr geehrte Damen und Herren",
+		Brieftext: "Herzlichen Dank für Ihre geschätzte Angebotsanfrage zum oben erwähnten Objekt. Gerne offerieren wir Ihnen die nachfolgenden Leistungen.\n\nIm Falle einer Auftragserteilung sichern wir Ihnen eine sorgfältige und qualitativ hochstehende Ausführung zu.\n\nWir würden uns freuen, diese Arbeiten für Sie ausführen zu dürfen.",
+		Gruss:     "Freundliche Grüsse",
+		MitMassen: true,
+	}
 }
 
 // Detailbudget ist ein Budget für eine Auswahl von Positionen (z. B. Haus A, Etappe 1).
@@ -190,7 +225,7 @@ func DefaultSettings() Settings {
 		Rates:     map[string]float64{"blech": 75, "fab": 75, "mon": 70, "glas": 70, "tb": 90},
 		TB:        map[string]float64{"1": 12, "2": 6, "3": 3},
 		Transport: 3.5, DB: 16.7, Rabatt: 0, Skonto: 0, Bauabzug: 0, Pauschalabzug: 0,
-		MWST: 8.1, Finanz: 0.8, Regie: DefaultRegie(),
+		MWST: 8.1, Finanz: 0.8, Regie: DefaultRegie(), Offerte: DefaultOfferte(),
 	}
 }
 

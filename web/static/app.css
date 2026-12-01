@@ -204,6 +204,11 @@ a.chip{text-decoration:none;color:var(--fg)}
 
 /* ---------- Druck / PDF ---------- */
 #print{display:none}
+.offer{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(280px,1fr);gap:16px;align-items:start;margin-top:16px}
+@media (max-width:900px){.offer{grid-template-columns:1fr}}
+.of-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.of-fields .wide{grid-column:1/-1}
+.field textarea{padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font:inherit;resize:vertical}
+.offer .kv{width:100%;border-collapse:collapse;margin-top:8px}.offer .kv td,.offer .kv th{padding:5px 4px;border-bottom:1px solid var(--line);text-align:left}.offer .kv .n{text-align:right;font-variant-numeric:tabular-nums}
 @media print{
   @page{size:A4;margin:14mm 14mm 16mm;@bottom-right{content:"Seite " counter(page) " von " counter(pages);font-size:8pt;font-family:Arial,sans-serif;color:#555}}
   html,body{background:#fff!important;color:#1f2226;margin:0!important;padding:0!important;display:block!important;height:auto!important;overflow:visible!important}
@@ -239,4 +244,39 @@ a.chip{text-decoration:none;color:var(--fg)}
   #print .pr-note,#print .pr-foot{color:#55595f;font-size:8.5pt;margin:4pt 0}
   #print .pr-foot{margin-top:14pt}
   #print .mono{font-family:ui-monospace,Consolas,monospace}
+  #print .of{font-family:Arial,Helvetica,sans-serif;font-size:10pt;line-height:1.3}
+  #print .of p{margin:0 0 9pt}
+  #print .of-kopf{display:block;width:62mm;margin:0 0 6mm auto}
+  #print .of-draft{position:fixed;top:40%;left:0;right:0;text-align:center;font-size:44pt;font-weight:700;color:rgba(160,40,40,.13);transform:rotate(-24deg);z-index:9}
+  #print .of-top{display:flex;justify-content:space-between;align-items:flex-end;min-height:52mm;margin-bottom:16mm}
+  #print .of-to{font-size:10.5pt;line-height:1.35;padding-top:24mm}
+  #print .of-from{display:flex;gap:4mm;align-items:flex-start}
+  #print .of-who{text-align:right;font-size:7.5pt;line-height:1.3;padding-top:2mm}
+  #print .of-who p{margin:0 0 5pt}
+  #print .of-who .of-date{margin-top:10pt}
+  #print .of-adr{width:25mm}
+  #print .of-ref{width:auto;margin:0 0 10pt}
+  #print .of-ref th{text-align:left;padding:0 10mm 7pt 0;font-weight:700;vertical-align:top}
+  #print .of-ref td{font-weight:700;padding:0 0 7pt}
+  #print .of-page1 p:not(.of-gruss){text-align:justify}
+  #print .of-gruss{margin-top:16pt}
+  #print .of-sigs{display:flex;gap:30mm;margin-top:22mm}
+  #print .of-sig small{display:block;font-size:8.5pt;margin-top:3pt}
+  #print .of-page2{break-before:page}
+  #print .of h2{font-size:10pt;font-weight:700;border:none;margin:4mm 0 8mm;padding:0}
+  #print .of-pos th,#print .of-pos td{padding:2pt 3pt;text-align:left;vertical-align:top;border:none}
+  #print .of-pos thead th{font-weight:700;padding-bottom:4pt}
+  #print .of-pos tbody td{padding-bottom:12pt}
+  #print .of-pos .of-rep td,#print .of-pos .of-h2 td{padding:0}
+  #print .of-pos .of-h2 td{display:block}
+  #print .of-pos td:first-child{width:14mm;white-space:nowrap}
+  #print .of-pos .b{font-weight:700}
+  #print .of-pos .cur,#print .of-sum .cur{width:9mm;text-align:left;white-space:nowrap}
+  #print .of-pos tr{break-inside:avoid}
+  #print .of-sum{width:86%;margin:10mm 0 0 auto;margin-left:14mm}
+  #print .of-sum td{padding:1.5pt 3pt;border:none}
+  #print .of-sum td:first-child{width:60%}
+  #print .of-sum tr.zt td,#print .of-sum tr.tot td{border-top:.6pt solid #000}
+  #print .of-sum tr.tot td{border-bottom:.6pt solid #000;font-weight:700}
+  #print .of-bem{margin-top:10mm;font-size:9pt;margin-left:14mm}
 }

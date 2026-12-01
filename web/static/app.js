@@ -91,7 +91,7 @@ function showChangePw(forced) {
 /* ---------- Gerüst ---------- */
 function shell(active) {
   const p = PROJ;
-  const pl = p ? [["positionen", "01", "Positionen"], ["erfassung", "02", "Positionserfassung"], ["abschluss", "03", "Abschluss & Budget"], ["ansaetze", "04", "Ansätze"], ["kopfdaten", "05", "Kopfdaten"], ["protokoll", "06", "Protokoll"]] : [];
+  const pl = p ? [["positionen", "01", "Positionen"], ["erfassung", "02", "Positionserfassung"], ["abschluss", "03", "Abschluss & Budget"], ["offerte", "04", "Offerte"], ["ansaetze", "05", "Ansätze"], ["kopfdaten", "06", "Kopfdaten"], ["protokoll", "07", "Protokoll"]] : [];
   root.innerHTML = `<div class="app"><nav class="side" aria-label="Navigation">${logo("Kalkulation")}
    <div class="navlist"><a href="#/projekte" aria-current="${active === "projekte" ? "page" : "false"}"><span class="step">00</span>Projekte</a><a href="#/vorlage" aria-current="${active === "vorlage" ? "page" : "false"}"><span class="step">⧉</span>Projektvorlage</a>
    ${pl.length ? `<div class="sep"></div>` + pl.map(([k, s, n]) => `<a href="#/p/${p.id}/${k}" aria-current="${active === k ? "page" : "false"}"><span class="step">${s}</span>${n}</a>`).join("") : ""}
@@ -630,6 +630,107 @@ async function printBudget(D, T) {
   if (img && !img.complete) { img.onload = img.onerror = go; } else go();
 }
 
+/* ---------- Offerte ---------- */
+// Brief und Zusammenstellung wie die bisherigen Fahrni-Offerten. Interne Zahlen kommen nicht hinein.
+const OFF_FIELDS = [["sachbearbeiter", "Es schreibt Ihnen", 0], ["bereich", "Geschäftsbereich", 0], ["kontakt", "Kontakt (E-Mail, Telefon)", 2], ["ort", "Ort vor dem Datum", 0],
+  ["empfaenger", "Empfänger (Adresse)", 4], ["objekt", "Objekt", 0], ["betreff", "Betrifft", 0], ["anrede", "Anrede", 0], ["brieftext", "Brieftext", 6], ["gruss", "Gruss", 0],
+  ["unterschrift1", "Unterschrift links", 0], ["funktion1", "Funktion links", 0], ["unterschrift2", "Unterschrift rechts (optional)", 0], ["funktion2", "Funktion rechts", 0],
+  ["bemerkungen", "Bemerkungen unter der Zusammenstellung (optional, z. B. Konditionen, Vorbehalte, Gültigkeit)", 3]];
+function offerDefaults(o) {
+  const p = PROJ, h = p.head || {};
+  if (!o.empfaenger) o.empfaenger = h.besteller || h.bauherr || h.eingabe || "";
+  if (!o.objekt) o.objekt = [p.name, p.ort].filter(Boolean).join(", ");
+  if (!o.betreff) o.betreff = "Offerte" + (h.bkp_text ? " " + h.bkp_text : "");
+  if (!o.sachbearbeiter) o.sachbearbeiter = ME.name;
+  if (!o.unterschrift1) o.unterschrift1 = ME.name;
+  return o;
+}
+async function vOfferte() {
+  const V = shell("offerte"), ro = !canEdit();
+  const s = S(); s.offerte = offerDefaults(s.offerte || {});
+  const o = s.offerte;
+  const [list, E] = await Promise.all([api("GET", `/api/projekte/${PROJ.id}/offerten`), api("GET", `/api/projekte/${PROJ.id}/offerte-entwurf`)]), T = E.summe;
+  const fld = ([k, l, rows]) => `<div class="field${rows ? " wide" : ""}"><label for="o-${k}">${esc(l)}</label>${rows ? `<textarea id="o-${k}" data-o="${k}" rows="${rows}" ${ro ? "disabled" : ""}>${esc(o[k] || "")}</textarea>` : `<input id="o-${k}" data-o="${k}" value="${esc(o[k] || "")}" ${ro ? "disabled" : ""}>`}</div>`;
+  V.innerHTML = projHeader() + `<div class="grid2 offer">
+   <form class="card" id="of"><div class="spread"><h3>Brief und Textbausteine</h3><span class="saved" id="osaved"></span></div>
+    <p class="hint">Seite 1 ist der Brief, danach folgt die Zusammenstellung der Positionen mit Anzahl, Einheitspreis und Zwischentotal. Kosten, Stunden und Deckungsbeitrag erscheinen nicht.</p>
+    <div class="fields of-fields">${OFF_FIELDS.map(fld).join("")}</div>
+    <div class="row" style="margin-top:12px"><label><input type="checkbox" id="o-mm" ${o.mit_massen ? "checked" : ""} ${ro ? "disabled" : ""}> Breite × Höhe in der Beschreibung</label>
+     <label><input type="checkbox" id="o-mo" ${o.mit_ort ? "checked" : ""} ${ro ? "disabled" : ""}> Ort / Bemerkung der Position</label></div></form>
+   <div><div class="card"><h3>Offertsumme</h3><table class="kv"><tr><td>Positionen</td><td class="n">${E.positionen?.length || 0}${E.weggelassen ? ` (${E.weggelassen} mit Stück 0 weggelassen)` : ""}</td></tr><tr><td>Netto exkl. MWST</td><td class="n">CHF ${chf(T.netto, 2)}</td></tr><tr><td>Netto inkl. MWST</td><td class="n"><b>CHF ${chf(T.inkl, 2)}</b></td></tr></table>
+     <div class="row" style="margin-top:14px"><button class="btn" id="oprev">Entwurf drucken / PDF</button>${ro ? "" : `<button class="btn primary" id="omake">Offerte erstellen</button>`}</div>
+     <p class="hint" style="margin-top:8px">Im Druckfenster wählst du den Drucker oder «Als PDF speichern». «Offerte erstellen» friert den heutigen Stand mit einer Nummer ein und setzt das Projekt auf «Offeriert». Spätere Änderungen an Positionen ändern diese Offerte nicht mehr.</p></div>
+    <div class="card" style="margin-top:14px"><h3>Offertstände</h3>${list.length ? `<table class="kv of-list"><thead><tr><th>Nr.</th><th>Datum</th><th>Von</th><th class="n">inkl. MWST</th><th></th></tr></thead><tbody>
+     ${list.map(x => `<tr><td>${x.nr}</td><td>${esc(when(x.created_at))}</td><td>${esc(x.created_by)}</td><td class="n">${chf(x.inkl, 2)}</td><td><button class="btn small" data-oid="${x.id}" style="white-space:nowrap">Drucken / PDF</button></td></tr>`).join("")}</tbody></table>`
+     : `<p class="muted">Noch keine Offerte erstellt.</p>`}</div></div></div>`;
+  $("#oprev").onclick = async () => { try { if (!ro) await saveOffer(); printOffer(await api("GET", `/api/projekte/${PROJ.id}/offerte-entwurf`), true); } catch (e) { fail(e); } };
+  V.querySelectorAll("[data-oid]").forEach(b => b.onclick = async () => { try { const x = await api("GET", `/api/projekte/${PROJ.id}/offerten/${b.dataset.oid}`); printOffer(x.data, false); } catch (e) { fail(e); } });
+  if (ro) return;
+  let timer;
+  const changed = () => { V.querySelectorAll("[data-o]").forEach(i => o[i.dataset.o] = i.value); o.mit_massen = $("#o-mm").checked; o.mit_ort = $("#o-mo").checked;
+    $("#osaved").textContent = "Ungespeicherte Änderungen …"; clearTimeout(timer); timer = setTimeout(saveOffer, 800); };
+  $("#of").oninput = changed; $("#of").onchange = changed; $("#of").onsubmit = e => e.preventDefault();
+  async function saveOffer() {
+    clearTimeout(timer);
+    const out = await api("PUT", `/api/projekte/${PROJ.id}`, PROJ).catch(e => { fail(e); throw e; });
+    PROJ = out; PROJ.settings.offerte = o; if ($("#osaved")) $("#osaved").textContent = "Gespeichert";
+  }
+  $("#omake").onclick = () => confirmDlg(`Offerte Nr. ${(list[0]?.nr || 0) + 1} mit dem heutigen Stand erstellen? Das Projekt wird auf «Offeriert» gesetzt.`, "Offerte erstellen", async () => {
+    try { await saveOffer(); const x = await api("POST", `/api/projekte/${PROJ.id}/offerten`); await loadProject(PROJ.id); await vOfferte(); toast(`Offerte Nr. ${x.nr} erstellt.`); printOffer(x.data, false); } catch (e) { fail(e); } });
+}
+function renderOffer(d, draft) {
+  const t = d.text || {}, m = d.summe, lines = v => esc(v || "").replace(/\n/g, "<br>");
+  const para = v => (v || "").split(/\n\s*\n/).map(x => x.trim()).filter(Boolean).map(x => `<p>${lines(x)}</p>`).join("");
+  const dt = new Date(d.datum + "T12:00:00").toLocaleDateString("de-CH", { day: "2-digit", month: "2-digit", year: "numeric" });
+  const money = (v, cls = "") => `<td class="cur${cls}">CHF</td><td class="n${cls}">${chf(v, 2)}</td>`;
+  const kontakt = (t.kontakt || "").split("\n").map(x => x.trim()).filter(Boolean);
+  const sig = (n, f) => n ? `<div class="of-sig"><div>${esc(n)}</div><small>${esc(f || "")}</small></div>` : "";
+  const nr = d.nr ? `Offerte Nr. ${d.nr}` : "ENTWURF";
+  let html = `${draft ? `<div class="of-draft">ENTWURF · nicht versenden</div>` : ""}
+   <div class="of-page1"><img class="of-kopf" src="brief-kopf.png" alt="fahrni fassadensysteme ag">
+   <div class="of-top"><div class="of-to">${lines(t.empfaenger)}</div>
+    <div class="of-from"><div class="of-who">${t.sachbearbeiter ? `<p>Es schreibt Ihnen:<br>${esc(t.sachbearbeiter)}</p>` : ""}${t.bereich ? `<p>Geschäftsbereich:<br>${esc(t.bereich)}</p>` : ""}
+     ${kontakt.length ? `<p>Kontakt:<br>${kontakt.map(esc).join("<br>")}</p>` : ""}<p class="of-date">${esc(t.ort || "")}${t.ort ? ", " : ""}${dt}</p></div>
+     <img class="of-adr" src="brief-adresse.png" alt="Fahrni Fassadensysteme AG, Bernstrasse 84, 3250 Lyss"></div></div>
+   <table class="of-ref"><tr><th>Objekt:</th><td>${esc(t.objekt || d.projekt)}</td></tr><tr><th>Betrifft:</th><td>${esc(t.betreff)}${d.nr ? ` · ${nr}` : ""}</td></tr></table>
+   <p>${esc(t.anrede)}</p>${para(t.brieftext)}<p class="of-gruss">${esc(t.gruss)}</p>
+   <div class="of-sigs">${sig(t.unterschrift1, t.funktion1)}${sig(t.unterschrift2, t.funktion2)}</div></div>
+   <div class="of-page2">
+   <table class="of-pos"><thead><tr class="of-rep"><td colspan="7"><img class="of-kopf" src="brief-kopf.png" alt=""></td></tr><tr class="of-h2"><td colspan="7"><h2>Zusammenstellung:</h2></td></tr><tr><th>Pos</th><th>Beschreibung</th><th class="n">Anzahl</th><th colspan="2" class="n">Einheitspreis</th><th colspan="2" class="n">Zwischentotal</th></tr></thead><tbody>`;
+  let sum = 0;
+  for (const x of d.positionen) {
+    sum += x.gp;
+    const mass = t.mit_massen && x.b && x.h ? `B × H ${chf(x.b, 3)} × ${chf(x.h, 3)} m` : "";
+    const head = x.titel || x.typ || "";
+    const txt = [head && x.text !== head ? x.text : "", mass, t.mit_ort ? x.ort : ""].filter(Boolean);
+    const anz = Number.isInteger(x.stk) ? chf(x.stk) : n3(x.stk); // EP gilt pro Stück
+    html += `<tr><td class="b">${esc(x.pos)}</td><td><b>${esc(head || x.text || "")}</b>${txt.length ? "<br>" + txt.map(lines).join("<br>") : ""}</td><td class="n b">${anz}</td>${money(x.ep, " b")}${money(x.gp, " b")}</tr>`;
+  }
+  const minus = sum < 0;
+  html += `<tr class="of-total"><td></td><td><b>${minus ? "Total Minderleistungen" : "Total"}</b></td><td></td><td></td><td class="n b">${minus ? "./." : ""}</td>${money(Math.abs(sum), " b")}</tr></tbody></table>`;
+  // Abzüge wie im Brief: jede Stufe mit Zwischentotal, leere Stufen weglassen.
+  const rows = [[`Brutto${m.brutto < 0 ? " (Minderpreis)" : ""}`, "", Math.abs(m.brutto)]];
+  let z = m.brutto, k = 0;
+  const step = (label, pct, v) => { if (!v) return; rows.push([label, pct, Math.abs(v), "ab"]); z -= v; rows.push([`Zwischentotal ${++k}`, "", Math.abs(z), "zt"]); };
+  step("Rabatt", m.rabatt_pct, m.rabatt); step("Skonto", m.skonto_pct, m.skonto); step("Bauabzüge", m.bauabzug_pct, m.bauabzug); step("Abzug pauschal", "", m.pauschalabzug);
+  if (rows.length > 1) rows.pop(); // letztes Zwischentotal ist das Netto
+  rows.push(["Netto exkl. MWST", "", Math.abs(m.netto), "zt"], ["MWST", m.mwst_pct, Math.abs(m.mwst), "ab"], ["Netto inkl. MWST", "", Math.abs(m.inkl), "tot"]);
+  const pct = v => v === "" || v == null ? "" : (+v).toLocaleString("de-CH", { maximumFractionDigits: 4, minimumFractionDigits: v % 1 ? 1 : 0 }) + "%";
+  html += `<table class="of-sum">${rows.map(r => `<tr class="${r[3] || ""}"><td>${esc(r[0])}</td><td class="n">${pct(r[1])}</td>${money(r[2])}</tr>`).join("")}</table>
+   ${t.bemerkungen ? `<div class="of-bem">${para(t.bemerkungen)}</div>` : ""}</div>`;
+  return { html, title: [d.nr ? nr : "Offerte Entwurf", d.kalk_nr, d.projekt].filter(Boolean).join(" ") };
+}
+function printOffer(d, draft) {
+  const { html, title } = renderOffer(d, draft);
+  const el = $("#print"); el.innerHTML = `<div class="of">${html}</div>`;
+  const old = document.title; document.title = title;
+  const done = () => { document.title = old; el.innerHTML = ""; window.removeEventListener("afterprint", done); };
+  window.addEventListener("afterprint", done);
+  const imgs = [...el.querySelectorAll("img")].filter(i => !i.complete);
+  if (!imgs.length) return window.print();
+  let n = imgs.length; imgs.forEach(i => i.onload = i.onerror = () => { if (--n === 0) window.print(); });
+}
+
 async function saveProject() {
   try { const out = await api("PUT", `/api/projekte/${PROJ.id}`, PROJ); PROJ = out; toast("Gespeichert."); }
   catch (e) { if (e.status === 409) { toast("Jemand anderes hat das Projekt inzwischen geändert. Die aktuelle Version wird geladen."); await loadProject(PROJ.id); } else fail(e); }
@@ -785,6 +886,7 @@ async function route() {
       if (v === "erfassung") return vErfassung(h[3]);
       if (v === "abschluss") return await vAbschluss(h[3]);
       if (v === "detailbudget") return vDetail(h[3]);
+      if (v === "offerte") return await vOfferte();
       if (v === "ansaetze") return vAnsaetze();
       if (v === "kopfdaten") return await vKopfdaten();
       if (v === "protokoll") return await vProtokoll();

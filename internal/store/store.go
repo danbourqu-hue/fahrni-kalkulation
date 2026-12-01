@@ -50,6 +50,10 @@ CREATE TABLE IF NOT EXISTS audit(
   id INTEGER PRIMARY KEY, ts TEXT NOT NULL, user_id INTEGER, project_id INTEGER,
   entity TEXT NOT NULL, entity_id INTEGER, action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS audit_project ON audit(project_id, id);
+CREATE TABLE IF NOT EXISTS offers(
+  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  nr INTEGER NOT NULL, created_at TEXT NOT NULL, created_by INTEGER, netto REAL NOT NULL, inkl REAL NOT NULL, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS offers_project ON offers(project_id, nr);
 CREATE TABLE IF NOT EXISTS config(
   key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by INTEGER);
 `
@@ -827,7 +831,12 @@ func (s *Store) SetTemplate(t calc.Settings, by User) (calc.Settings, error) {
 	if t.Rates == nil || t.TB == nil {
 		return t, errors.New("Vorlage unvollständig")
 	}
-	t.Zuschlaege, t.Pauschalabzug, t.PauschalNote = nil, 0, ""
+	t.Zuschlaege, t.Pauschalabzug, t.PauschalNote, t.Detailbudgets = nil, 0, "", nil
+	if t.Offerte != nil { // Empfänger, Objekt, Betreff und Anrede gehören zum einzelnen Projekt
+		o := *t.Offerte
+		o.Empfaenger, o.Objekt, o.Betreff, o.Anrede = "", "", "", calc.DefaultOfferte().Anrede
+		t.Offerte = &o
+	}
 	if t.Regie == nil {
 		t.Regie = calc.DefaultRegie()
 	}
@@ -838,4 +847,81 @@ func (s *Store) SetTemplate(t calc.Settings, by User) (calc.Settings, error) {
 		s.Audit(by.ID, 0, "vorlage", 0, "Projektvorlage gespeichert", "")
 	}
 	return t, err
+}
+
+/* ---------- Offerten ---------- */
+
+// Offer ist ein eingefrorener Offertstand. Data enthält Kopf, Texte, Positionen und Summen,
+// so wie sie beim Erstellen waren; spätere Änderungen an der Kalkulation ändern ihn nicht.
+type Offer struct {
+	ID        int64           `json:"id"`
+	ProjectID int64           `json:"project_id"`
+	Nr        int             `json:"nr"`
+	CreatedAt string          `json:"created_at"`
+	CreatedBy string          `json:"created_by"`
+	Netto     float64         `json:"netto"`
+	Inkl      float64         `json:"inkl"`
+	Data      json.RawMessage `json:"data,omitempty"`
+}
+
+// NextOfferNr ist die nächste Offertnummer im Projekt (1, 2, 3 …).
+func (s *Store) NextOfferNr(projectID int64) int {
+	var n int
+	s.db.QueryRow("SELECT COALESCE(MAX(nr),0)+1 FROM offers WHERE project_id=?", projectID).Scan(&n)
+	return n
+}
+
+// CreateOffer speichert einen Offertstand und setzt ein Projekt in Grobofferte/Kalkulation auf «Offeriert».
+func (s *Store) CreateOffer(projectID int64, nr int, data []byte, netto, inkl float64, by User) (Offer, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Offer{}, err
+	}
+	defer tx.Rollback()
+	t := now()
+	res, err := tx.Exec("INSERT INTO offers(project_id,nr,created_at,created_by,netto,inkl,data) VALUES(?,?,?,?,?,?,?)",
+		projectID, nr, t, by.ID, netto, inkl, string(data))
+	if err != nil {
+		return Offer{}, err
+	}
+	id, _ := res.LastInsertId()
+	if _, err := tx.Exec(`UPDATE projects SET status='offeriert',version=version+1,updated_at=?,updated_by=?
+		WHERE id=? AND status IN ('grobofferte','kalkulation')`, t, by.ID, projectID); err != nil {
+		return Offer{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Offer{}, err
+	}
+	s.Audit(by.ID, projectID, "offerte", id, "Offerte erstellt", fmt.Sprintf("Nr. %d, Netto inkl. MWST CHF %.2f", nr, inkl))
+	return s.Offer(id)
+}
+
+func (s *Store) Offers(projectID int64) ([]Offer, error) {
+	rows, err := s.db.Query(`SELECT o.id,o.project_id,o.nr,o.created_at,COALESCE(u.name,''),o.netto,o.inkl FROM offers o
+		LEFT JOIN users u ON u.id=o.created_by WHERE o.project_id=? ORDER BY o.nr DESC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Offer{}
+	for rows.Next() {
+		var o Offer
+		if err := rows.Scan(&o.ID, &o.ProjectID, &o.Nr, &o.CreatedAt, &o.CreatedBy, &o.Netto, &o.Inkl); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) Offer(id int64) (Offer, error) {
+	var o Offer
+	var data string
+	err := s.db.QueryRow(`SELECT o.id,o.project_id,o.nr,o.created_at,COALESCE(u.name,''),o.netto,o.inkl,o.data FROM offers o
+		LEFT JOIN users u ON u.id=o.created_by WHERE o.id=?`, id).Scan(&o.ID, &o.ProjectID, &o.Nr, &o.CreatedAt, &o.CreatedBy, &o.Netto, &o.Inkl, &data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return o, ErrNotFound
+	}
+	o.Data = json.RawMessage(data)
+	return o, err
 }
