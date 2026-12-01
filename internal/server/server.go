@@ -68,6 +68,7 @@ func (s *Server) Handler() http.Handler {
 	m.Handle("POST /api/projekte/{id}/import/lv", s.auth(s.importLV, true))
 	m.Handle("POST /api/projekte/{id}/import/kalkulation", s.auth(s.importKalk, true))
 	m.Handle("GET /api/projekte/{id}/total", s.auth(s.totals, false))
+	m.Handle("GET /api/projekte/{id}/einkauf.xlsx", s.auth(s.einkaufXLSX, false))
 	m.Handle("GET /api/projekte/{id}/protokoll", s.auth(s.audit, false))
 	m.Handle("PUT /api/positionen/{id}", s.auth(s.updatePosition, true))
 	m.Handle("DELETE /api/positionen/{id}", s.auth(s.deletePosition, true))

@@ -2,7 +2,10 @@
 // Sie bildet die Formeln der Excel-Blätter «Kalkulation», «Devi» und «Budget» nach.
 package calc
 
-import "math"
+import (
+	"math"
+	"strings"
+)
 
 // Override ist ein von Hand eingesetzter Wert anstelle des berechneten.
 // Der berechnete Wert bleibt erhalten und wird daneben angezeigt.
@@ -95,6 +98,21 @@ type Detailbudget struct {
 	Name string  `json:"name"`
 	IDs  []int64 `json:"ids"`
 	Note string  `json:"note,omitempty"` // womit ausgewählt wurde (Filter)
+	// Produkt grenzt auf eine Materialgruppe ein (z. B. «Glas»): Zielpreis für den Einkauf.
+	Produkt string `json:"produkt,omitempty"`
+	Zeile   string `json:"zeile,omitempty"` // zusätzlich Text in der Bezeichnung, z. B. «Dichtung»
+}
+
+// Match sagt, ob eine Materialzeile zu Produkt und Bezeichnung passt (leer = alle).
+func (d Detailbudget) Match(l Line) bool {
+	return MatchLine(l, d.Produkt, d.Zeile)
+}
+
+func MatchLine(l Line, g, t string) bool {
+	if g != "" && l.Gruppe != g {
+		return false
+	}
+	return t == "" || strings.Contains(strings.ToLower(l.Text), strings.ToLower(strings.TrimSpace(t)))
 }
 
 // Regie sind die Ansätze für Regiearbeiten, getrennt von den Kalkulationsansätzen.

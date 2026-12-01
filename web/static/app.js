@@ -411,7 +411,7 @@ async function vAbschluss(dbi) {
   const ro = (!canEdit() || D) ? "disabled" : "";
   const { total: T } = await api("GET", `/api/projekte/${PROJ.id}/total` + (D ? `?ids=${D.ids.join(",") || "0"}` : ""));
   const dbBar = `<div class="card" style="display:flex;flex-direction:column;gap:10px"><div class="spread"><div class="eyebrow">Budget für</div>${canEdit() ? `<div class="row">${D ? `<a class="btn small" href="#/p/${PROJ.id}/detailbudget/${dbi}">Auswahl ändern</a><button class="btn small ghost" id="dbDel">Löschen</button>` : ""}<a class="btn small primary" href="#/p/${PROJ.id}/detailbudget/neu">+ Detailbudget</a></div>` : ""}</div>
-    <div class="chips"><a class="chip" href="#/p/${PROJ.id}/abschluss" aria-pressed="${!D}">Ganzes Projekt</a>${DBs.map((d, i) => `<a class="chip" href="#/p/${PROJ.id}/abschluss/${i}" aria-pressed="${D === d}">${esc(d.name)} · ${d.ids.length} Pos.</a>`).join("")}</div>
+    <div class="chips"><a class="chip" href="#/p/${PROJ.id}/abschluss" aria-pressed="${!D}">Ganzes Projekt</a>${DBs.map((d, i) => `<a class="chip" href="#/p/${PROJ.id}/abschluss/${i}" aria-pressed="${D === d}">${esc(d.name)} · ${(d.produkt || d.zeile) && !d.name.includes(prodName({ produkt: d.produkt, zeile: d.zeile })) ? esc(prodName({ produkt: d.produkt, zeile: d.zeile })) + " · " : ""}${d.ids.length} Pos.</a>`).join("")}</div>
     ${D ? `<p class="hint" style="margin:0">Detailbudget «${esc(D.name)}»: ${d_count(D)} Positionen${D.note ? " · " + esc(D.note) : ""}. Konditionen wie im ganzen Projekt, ohne Projekt-Zuschläge und Pauschalabzug.</p>` : ""}</div>`;
   const rows = GROUPS.map(g => ({ ...g, v: T.by_group[g.k] || 0 })).filter(g => g.v);
   const max = Math.max(1, ...rows.map(g => g.v), ...Object.values(T.arbeit_chf));
@@ -419,7 +419,7 @@ async function vAbschluss(dbi) {
   const line = (l, v, c) => `<tr><td>${l}</td><td class="n">${chf(v)}</td><td class="n">${pct(v)}</td><td style="width:30%"><div class="bar" style="height:8px"><i style="width:${Math.max(0, v / max * 100)}%;background:${c}"></i></div></td></tr>`;
   const matFremd = rows.reduce((a, g) => a + g.v, 0) + T.zuschlaege + T.transport + T.finanz;
   const f = (k, label, step, cls) => `<div class="field"><label for="s-${k}">${label}</label><input class="n ${cls || ""}" id="s-${k}" type="number" step="${step || 0.1}" value="${s[k]}" ${ro}></div>`;
-  V.innerHTML = projHeader() + dbBar + `<div class="erf"><div style="display:flex;flex-direction:column;gap:16px;min-width:0">
+  V.innerHTML = projHeader() + dbBar + (D && (D.produkt || D.zeile) ? einkaufCard(D) : "") + `<div class="erf"><div style="display:flex;flex-direction:column;gap:16px;min-width:0">
    <section class="card"><h3 style="margin-bottom:12px">${D ? `Detailbudget «${esc(D.name)}»` : "Budget-Kontrolle"} · Kosten nach Konto</h3><div class="tbl-wrap"><table><thead><tr><th>Konto</th><th class="n">CHF</th><th class="n">% Netto</th><th></th></tr></thead><tbody>
     ${rows.map(g => line(`<span class="gdot" style="background:${g.c}"></span>${g.konto}`, g.v, g.c)).join("")}
     ${(D ? [] : s.zuschlaege || []).map(z => line(`<span class="ovr" title="${esc(ovrTip({ by: z.by, at: z.at, note: z.note }, "0"))}">✎ Zuschlag: ${esc(z.t)}</span>`, z.v, "var(--ovr-line)")).join("")}
@@ -475,45 +475,77 @@ function d_count(D) { const have = new Set(POS.map(p => p.id)); return D.ids.fil
 function vDetail(dbi) {
   const V = shell("abschluss"), s = S(); s.detailbudgets = s.detailbudgets || [];
   const isNew = dbi === "neu", D = isNew ? { name: "", ids: [], note: "" } : { ...s.detailbudgets[+dbi], ids: [...s.detailbudgets[+dbi].ids] };
-  const sel = new Set(D.ids), F = { q: "", haus: "Alle", fas: "Alle", grp: "Alle", typ: "Alle" };
+  const sel = new Set(D.ids), F = { q: "", haus: "Alle", fas: "Alle", grp: "Alle", typ: "Alle", prod: D.produkt || "Alle", zeile: D.zeile || "" };
+  const prods = ["Alle", ...GROUPS.map(g => g.k).filter(k => POS.some(p => p.lines.some(l => l.g === k)))];
+  const P = () => ({ produkt: F.prod === "Alle" ? "" : F.prod, zeile: F.zeile.trim() }), hasP = () => { const x = P(); return !!(x.produkt || x.zeile); };
   const hs = ["Alle", ...[...new Set(POS.map(p => ortParts(p.ort).haus))].sort()];
   const grps = ["Alle", ...new Set(POS.map(p => shortGrp(p.grp)))], typs = ["Alle", ...new Set(POS.map(p => p.typ || "ohne Typ"))];
   const opt = (arr, cur, all) => arr.map(x => `<option value="${esc(x)}" ${x === cur ? "selected" : ""}>${esc(x === "Alle" ? all : x)}</option>`).join("");
   V.innerHTML = projHeader() + `<div class="card" style="display:flex;flex-direction:column;gap:14px">
     <div class="spread"><h3>${isNew ? "Neues Detailbudget" : "Detailbudget bearbeiten"}</h3><div class="row"><a class="btn" href="#/p/${PROJ.id}/abschluss${isNew ? "" : "/" + dbi}">Abbrechen</a><button class="btn primary" id="dbSave">Speichern</button></div></div>
     <div class="fields"><div class="field wide"><label for="db-name">Name</label><input id="db-name" value="${esc(D.name)}" placeholder="z. B. Haus A, Etappe 1, Fassade Süd"></div></div>
-    <div class="eyebrow">1. Filtern</div>
+    <div class="eyebrow">1. Produkt (optional) · für Einkaufs-Zielpreise</div>
+    <div class="filters"><select id="db-p" aria-label="Produkt / Materialgruppe">${opt(prods, F.prod, "Alle Produkte (ganzes Budget)")}</select>
+     <input type="search" id="db-z" list="db-zl" value="${esc(F.zeile)}" placeholder="Bezeichnung enthält, z. B. Dichtung, Schraube" aria-label="Bezeichnung enthält"><datalist id="db-zl"></datalist></div>
+    <p class="hint" style="margin:-6px 0 0">Mit Produkt zählen nur dessen Materialkosten (Menge × EP × Faktor), z. B. alles Glas oder die Oberfläche nur der Türen. Das ergibt den Zielpreis für die Anfrage beim Lieferanten.</p>
+    <div class="eyebrow">2. Positionen filtern</div>
     <div class="filters"><input type="search" id="db-q" placeholder="Suche: Pos., Typ, Beschrieb …" aria-label="Positionen suchen">
      <select id="db-h" aria-label="Haus">${opt(hs, F.haus, "Alle Häuser")}</select>
      <select id="db-f" aria-label="Fassade">${opt(["Alle", "Nord", "Ost", "Süd", "West"], F.fas, "Alle Fassaden")}</select>
      <select id="db-g" aria-label="Gruppe">${opt(grps, F.grp, "Alle Gruppen")}</select>
      <select id="db-t" aria-label="Typ">${opt(typs, F.typ, "Alle Typen")}</select></div>
-    <div class="eyebrow">2. Übernehmen</div>
+    <div class="eyebrow">3. Übernehmen</div>
     <div class="row"><button class="btn" id="db-add">Alle gefilterten hinzufügen</button><button class="btn" id="db-rem">Alle gefilterten entfernen</button><button class="btn ghost" id="db-clr">Auswahl leeren</button></div>
     <div id="db-sum" class="spread" style="background:var(--accent-soft);border-radius:12px;padding:10px 14px"></div></div>
    <div id="db-list"></div>`;
   const filtered = () => { const q = F.q.trim().toLowerCase(); return POS.filter(p => { const o = ortParts(p.ort);
-    return (F.haus === "Alle" || o.haus === F.haus) && (F.fas === "Alle" || o.fas === F.fas) && (F.grp === "Alle" || shortGrp(p.grp) === F.grp) && (F.typ === "Alle" || (p.typ || "ohne Typ") === F.typ)
+    return (!hasP() || prodOf(p, P()).chf) && (F.haus === "Alle" || o.haus === F.haus) && (F.fas === "Alle" || o.fas === F.fas) && (F.grp === "Alle" || shortGrp(p.grp) === F.grp) && (F.typ === "Alle" || (p.typ || "ohne Typ") === F.typ)
       && (!q || (p.pos + " " + p.typ + " " + p.typtitle + " " + p.text + " " + p.ort).toLowerCase().includes(q)); }); };
-  const desc = () => [F.haus !== "Alle" && F.haus, F.fas !== "Alle" && "Fassade " + F.fas, F.grp !== "Alle" && F.grp, F.typ !== "Alle" && "Typ " + F.typ, F.q && "«" + F.q + "»"].filter(Boolean).join(", ");
+  const desc = () => [P().produkt, P().zeile && "«" + P().zeile + "»", F.haus !== "Alle" && F.haus, F.fas !== "Alle" && "Fassade " + F.fas, F.grp !== "Alle" && F.grp, F.typ !== "Alle" && "Typ " + F.typ, F.q && "«" + F.q + "»"].filter(Boolean).join(", ");
   function sum() { const L = POS.filter(p => sel.has(p.id)), gp = L.reduce((a, p) => a + calcP(p).gp, 0);
+    if (hasP()) { const x = prodSum(L, P()); $("#db-sum").innerHTML = `<span><b>${L.length}</b> Positionen gewählt · Menge ${n3(x.qty)}</span><b>Zielpreis Einkauf ${esc(prodName(P()))} CHF ${chf(x.chf)}</b>`; return; }
     $("#db-sum").innerHTML = `<span><b>${L.length}</b> Positionen gewählt · ${chf(L.reduce((a, p) => a + calcP(p).m2, 0))} m²</span><b>Brutto CHF ${chf(gp)}</b>`; }
+  function zl() { const c = {}; POS.forEach(p => p.lines.forEach(l => { if ((F.prod === "Alle" || l.g === F.prod) && l.t) c[l.t] = (c[l.t] || 0) + 1; }));
+    $("#db-zl").innerHTML = Object.entries(c).sort((a, b) => b[1] - a[1]).slice(0, 40).map(([t]) => `<option value="${esc(t)}">`).join(""); }
   function list() { const L = filtered(), all = L.length && L.every(p => sel.has(p.id));
-    $("#db-list").innerHTML = `<div class="tbl-wrap"><table><thead><tr><th style="width:36px"><input type="checkbox" id="db-all" ${all ? "checked" : ""} aria-label="Alle gefilterten an- oder abwählen"></th><th>Pos.</th><th>Typ</th><th>Beschrieb</th><th>Ort</th><th class="n">Stk.</th><th class="n">GP CHF</th></tr></thead><tbody>${
-      L.map(p => `<tr class="click" data-sel="${p.id}" style="${sel.has(p.id) ? "background:var(--accent-soft)" : ""}"><td><input type="checkbox" ${sel.has(p.id) ? "checked" : ""} aria-label="Pos. ${esc(p.pos)} wählen"></td><td class="mono">${esc(p.pos)}</td><td><b>${esc(p.typ)}</b></td><td>${esc(p.text)}</td><td class="muted">${esc(p.ort)}</td><td class="n">${n3(p.stk)}</td><td class="n">${chf(calcP(p).gp)}</td></tr>`).join("") || `<tr><td colspan="7" class="muted">Keine Positionen für diesen Filter.</td></tr>`}</tbody></table></div>`;
+    $("#db-list").innerHTML = `<div class="tbl-wrap"><table><thead><tr><th style="width:36px"><input type="checkbox" id="db-all" ${all ? "checked" : ""} aria-label="Alle gefilterten an- oder abwählen"></th><th>Pos.</th><th>Typ</th><th>Beschrieb</th><th>Ort</th><th class="n">Stk.</th>${hasP() ? `<th class="n">Menge</th><th class="n">${esc(prodName(P()))} CHF</th>` : ""}<th class="n">GP CHF</th></tr></thead><tbody>${
+      L.map(p => { const x = hasP() ? prodOf(p, P()) : null; return `<tr class="click" data-sel="${p.id}" style="${sel.has(p.id) ? "background:var(--accent-soft)" : ""}"><td><input type="checkbox" ${sel.has(p.id) ? "checked" : ""} aria-label="Pos. ${esc(p.pos)} wählen"></td><td class="mono">${esc(p.pos)}</td><td><b>${esc(p.typ)}</b></td><td>${esc(p.text)}</td><td class="muted">${esc(p.ort)}</td><td class="n">${n3(p.stk)}</td>${x ? `<td class="n">${n3(x.qty)}</td><td class="n"><b>${chf(x.chf)}</b></td>` : ""}<td class="n">${chf(calcP(p).gp)}</td></tr>`; }).join("") || `<tr><td colspan="9" class="muted">Keine Positionen für diesen Filter.</td></tr>`}</tbody></table></div>`;
     $("#db-all").onchange = e => { L.forEach(p => e.target.checked ? sel.add(p.id) : sel.delete(p.id)); list(); sum(); };
     V.querySelectorAll("[data-sel]").forEach(tr => tr.onclick = () => { const id = +tr.dataset.sel; sel.has(id) ? sel.delete(id) : sel.add(id); list(); sum(); }); }
   $("#db-q").oninput = e => { F.q = e.target.value; list(); };
+  $("#db-p").onchange = e => { F.prod = e.target.value; zl(); list(); sum(); };
+  $("#db-z").oninput = e => { F.zeile = e.target.value; list(); sum(); };
   [["db-h", "haus"], ["db-f", "fas"], ["db-g", "grp"], ["db-t", "typ"]].forEach(([id, k]) => $("#" + id).onchange = e => { F[k] = e.target.value; list(); });
   $("#db-add").onclick = () => { filtered().forEach(p => sel.add(p.id)); if (!D.note && desc()) D.note = "Filter: " + desc(); if (!$("#db-name").value && desc()) $("#db-name").value = desc(); list(); sum(); };
   $("#db-rem").onclick = () => { filtered().forEach(p => sel.delete(p.id)); list(); sum(); };
   $("#db-clr").onclick = () => { sel.clear(); list(); sum(); };
   $("#dbSave").onclick = async () => { const name = $("#db-name").value.trim(); if (!name) { toast("Bitte einen Namen eingeben."); $("#db-name").focus(); return; }
     if (!sel.size) { toast("Bitte mindestens eine Position wählen."); return; }
-    const out = { name, ids: POS.filter(p => sel.has(p.id)).map(p => p.id), note: D.note };
+    const out = { name, ids: POS.filter(p => sel.has(p.id)).map(p => p.id), note: D.note, ...P() };
+    if (!out.produkt) delete out.produkt; if (!out.zeile) delete out.zeile;
     let idx; if (isNew) { s.detailbudgets.push(out); idx = s.detailbudgets.length - 1; } else { s.detailbudgets[+dbi] = out; idx = +dbi; }
     await saveProject(); location.hash = `#/p/${PROJ.id}/abschluss/${idx}`; };
-  list(); sum();
+  zl(); list(); sum();
+}
+// Einkauf: Materialkosten einer Baugruppe (Materialgruppe und/oder Bezeichnung) je Position, inkl. Stückzahl.
+const prodMatch = (l, P) => (!P.produkt || l.g === P.produkt) && (!P.zeile || (l.t || "").toLowerCase().includes(P.zeile.toLowerCase()));
+const prodName = P => [P.produkt, P.zeile && "«" + P.zeile + "»"].filter(Boolean).join(" ") || "Material";
+function prodOf(p, P) { let chf = 0, qty = 0; const st = +p.stk || 0;
+  p.lines.forEach(l => { if (prodMatch(l, P)) { chf += Calc.lineTotal(l, p) * st; qty += Calc.qty(l, p) * st; } }); return { chf, qty }; }
+function prodSum(L, P) { return L.reduce((a, p) => { const x = prodOf(p, P); a.chf += x.chf; a.qty += x.qty; return a; }, { chf: 0, qty: 0 }); }
+// Karte im Abschluss: Zielpreis Einkauf, aufgeteilt nach Bezeichnung, mit Excel-Liste für die Lieferantenanfrage.
+function einkaufCard(D) {
+  const P = { produkt: D.produkt || "", zeile: D.zeile || "" }, ids = new Set(D.ids), L = POS.filter(p => ids.has(p.id)), T = prodSum(L, P);
+  const by = {}; L.forEach(p => p.lines.forEach(l => { if (!prodMatch(l, P)) return; const k = !l.t || l.t === l.g ? l.g : l.g + " · " + l.t, st = +p.stk || 0;
+    const b = by[k] = by[k] || { k, n: 0, qty: 0, chf: 0 }; b.n++; b.qty += Calc.qty(l, p) * st; b.chf += Calc.lineTotal(l, p) * st; }));
+  const rows = Object.values(by).sort((a, b) => b.chf - a.chf);
+  const q = new URLSearchParams({ g: P.produkt, t: P.zeile, ids: D.ids.join(",") });
+  return `<section class="card" style="border:2px solid var(--accent)"><div class="spread"><div><div class="eyebrow">Zielpreis Einkauf</div><h3>${esc(prodName(P))}</h3></div>
+    <div style="text-align:right"><b style="font-size:1.8rem">CHF ${chf(T.chf)}</b><div class="muted" style="font-size:.85rem">${rows.length === 1 && T.qty ? `Menge ${n3(T.qty)} · Ø CHF ${chf(T.chf / T.qty, 2)} pro Einheit` : `${rows.length} Bezeichnungen · ${L.length} Positionen`}</div></div></div>
+    <div class="tbl-wrap" style="margin-top:10px"><table><thead><tr><th>Bezeichnung</th><th class="n">Zeilen</th><th class="n">Menge</th><th class="n">Ø EP</th><th class="n">CHF</th></tr></thead><tbody>
+    ${rows.map(r => `<tr><td>${esc(r.k)}</td><td class="n">${r.n}</td><td class="n">${n3(r.qty)}</td><td class="n">${r.qty ? chf(r.chf / r.qty, 2) : ""}</td><td class="n">${chf(r.chf)}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">Keine passenden Materialzeilen.</td></tr>`}</tbody></table></div>
+    <div class="row" style="margin-top:12px"><a class="btn primary" href="/api/projekte/${PROJ.id}/einkauf.xlsx?${q}" download>Excel für Lieferantenanfrage</a>
+    <span class="hint" style="margin:0">Blatt «Anfrage» ohne Preise zum Versenden, Blatt «Zielpreis intern» mit den kalkulierten Preisen je Position.</span></div></section>`;
 }
 async function saveProject() {
   try { const out = await api("PUT", `/api/projekte/${PROJ.id}`, PROJ); PROJ = out; toast("Gespeichert."); }
