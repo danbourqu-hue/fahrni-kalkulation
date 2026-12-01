@@ -55,10 +55,12 @@ CREATE TABLE IF NOT EXISTS offers(
   nr INTEGER NOT NULL, created_at TEXT NOT NULL, created_by INTEGER, netto REAL NOT NULL, inkl REAL NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS offers_project ON offers(project_id, nr);
 CREATE TABLE IF NOT EXISTS meetings(
-  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  id INTEGER PRIMARY KEY, project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
+  bereich TEXT NOT NULL DEFAULT '', offen INTEGER NOT NULL DEFAULT 0,
   nr INTEGER NOT NULL, datum TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL DEFAULT 1,
-  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by INTEGER, data TEXT NOT NULL);
+  created_at TEXT NOT NULL, created_by INTEGER, updated_at TEXT NOT NULL, updated_by INTEGER, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS meetings_project ON meetings(project_id, nr);
+CREATE INDEX IF NOT EXISTS meetings_bereich ON meetings(bereich, nr);
 CREATE TABLE IF NOT EXISTS config(
   key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by INTEGER);
 `
@@ -952,25 +954,34 @@ func (s *Store) Offer(id int64) (Offer, error) {
 
 /* ---------- Sitzungsprotokolle ---------- */
 
-// Meeting ist ein Sitzungsprotokoll (Aufgaben und Pendenzen). Den Inhalt (Kopf, Kapitel,
-// Punkte) baut die Oberfläche; der Server speichert ihn als JSON.
+// Meeting ist ein Sitzungsprotokoll (Aufgaben und Pendenzen), zu einem Projekt oder nur zu einem
+// Bereich (z. B. GL, Buchhaltung). Den Inhalt baut die Oberfläche; der Server speichert ihn als JSON.
+// Die Nummer läuft pro Projekt, ohne Projekt pro Bereich.
 type Meeting struct {
 	ID        int64           `json:"id"`
 	ProjectID int64           `json:"project_id"`
+	Projekt   string          `json:"projekt"`
+	Bereich   string          `json:"bereich"`
+	Offen     bool            `json:"offen"` // ohne Projekt: für alle sichtbar
 	Nr        int             `json:"nr"`
 	Datum     string          `json:"datum"`
 	Version   int64           `json:"version"`
 	CreatedAt string          `json:"created_at"`
+	CreatedBy int64           `json:"created_by"`
 	UpdatedAt string          `json:"updated_at"`
 	UpdatedBy string          `json:"updated_by"`
 	Data      json.RawMessage `json:"data,omitempty"`
 }
 
-const meetCols = `m.id,m.project_id,m.nr,m.datum,m.version,m.created_at,m.updated_at,COALESCE(u.name,'')`
+const meetCols = `m.id,COALESCE(m.project_id,0),COALESCE(p.kalk_nr||' '||p.name,''),m.bereich,m.offen,m.nr,m.datum,m.version,m.created_at,COALESCE(m.created_by,0),m.updated_at,COALESCE(u.name,'')`
+const meetFrom = ` FROM meetings m LEFT JOIN users u ON u.id=m.updated_by LEFT JOIN projects p ON p.id=m.project_id`
 
-func (s *Store) Meetings(projectID int64) ([]Meeting, error) {
-	rows, err := s.db.Query(`SELECT `+meetCols+` FROM meetings m LEFT JOIN users u ON u.id=m.updated_by
-		WHERE m.project_id=? ORDER BY m.nr DESC`, projectID)
+func scanMeeting(sc interface{ Scan(...any) error }, m *Meeting, extra ...any) error {
+	return sc.Scan(append([]any{&m.ID, &m.ProjectID, &m.Projekt, &m.Bereich, &m.Offen, &m.Nr, &m.Datum, &m.Version, &m.CreatedAt, &m.CreatedBy, &m.UpdatedAt, &m.UpdatedBy}, extra...)...)
+}
+
+func (s *Store) queryMeetings(where string, args ...any) ([]Meeting, error) {
+	rows, err := s.db.Query(`SELECT `+meetCols+meetFrom+` `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -978,7 +989,7 @@ func (s *Store) Meetings(projectID int64) ([]Meeting, error) {
 	out := []Meeting{}
 	for rows.Next() {
 		var m Meeting
-		if err := rows.Scan(&m.ID, &m.ProjectID, &m.Nr, &m.Datum, &m.Version, &m.CreatedAt, &m.UpdatedAt, &m.UpdatedBy); err != nil {
+		if err := scanMeeting(rows, &m); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -986,11 +997,19 @@ func (s *Store) Meetings(projectID int64) ([]Meeting, error) {
 	return out, rows.Err()
 }
 
+func (s *Store) Meetings(projectID int64) ([]Meeting, error) {
+	return s.queryMeetings("WHERE m.project_id=? ORDER BY m.nr DESC", projectID)
+}
+
+// AllMeetings liefert alle Protokolle ohne Inhalt (Übersicht «Sitzungen»).
+func (s *Store) AllMeetings() ([]Meeting, error) {
+	return s.queryMeetings("ORDER BY m.datum DESC, m.id DESC")
+}
+
 func (s *Store) Meeting(id int64) (Meeting, error) {
 	var m Meeting
 	var data string
-	err := s.db.QueryRow(`SELECT `+meetCols+`,m.data FROM meetings m LEFT JOIN users u ON u.id=m.updated_by WHERE m.id=?`, id).
-		Scan(&m.ID, &m.ProjectID, &m.Nr, &m.Datum, &m.Version, &m.CreatedAt, &m.UpdatedAt, &m.UpdatedBy, &data)
+	err := scanMeeting(s.db.QueryRow(`SELECT `+meetCols+`,m.data`+meetFrom+` WHERE m.id=?`, id), &m, &data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
 	}
@@ -998,25 +1017,39 @@ func (s *Store) Meeting(id int64) (Meeting, error) {
 	return m, err
 }
 
-// CreateMeeting legt das nächste Protokoll an (Nummer fortlaufend pro Projekt).
-func (s *Store) CreateMeeting(projectID int64, datum string, data []byte, by User) (Meeting, error) {
+// CanSeeMeeting: Protokolle ohne Projekt sehen GL und Administrator, wer es angelegt hat,
+// Benutzer der Abteilung mit dem Namen des Bereichs und alle, wenn es offen ist.
+// Protokolle zu einem Projekt prüft der Server über das Projekt.
+func (u User) CanSeeMeeting(m Meeting) bool {
+	return u.Role == "admin" || u.Role == "gl" || m.Offen || (m.CreatedBy != 0 && m.CreatedBy == u.ID) ||
+		(u.Abteilung != "" && strings.EqualFold(u.Abteilung, m.Bereich))
+}
+
+// CreateMeeting legt das nächste Protokoll an.
+func (s *Store) CreateMeeting(projectID int64, bereich string, offen bool, datum string, data []byte, by User) (Meeting, error) {
 	t := now()
 	var nr int
-	s.db.QueryRow("SELECT COALESCE(MAX(nr),0)+1 FROM meetings WHERE project_id=?", projectID).Scan(&nr)
-	res, err := s.db.Exec(`INSERT INTO meetings(project_id,nr,datum,created_at,updated_at,updated_by,data) VALUES(?,?,?,?,?,?,?)`,
-		projectID, nr, datum, t, t, by.ID, string(data))
+	var pid any
+	if projectID > 0 {
+		pid = projectID
+		s.db.QueryRow("SELECT COALESCE(MAX(nr),0)+1 FROM meetings WHERE project_id=?", projectID).Scan(&nr)
+	} else {
+		s.db.QueryRow("SELECT COALESCE(MAX(nr),0)+1 FROM meetings WHERE project_id IS NULL AND bereich=?", bereich).Scan(&nr)
+	}
+	res, err := s.db.Exec(`INSERT INTO meetings(project_id,bereich,offen,nr,datum,created_at,created_by,updated_at,updated_by,data) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		pid, bereich, offen, nr, datum, t, by.ID, t, by.ID, string(data))
 	if err != nil {
 		return Meeting{}, err
 	}
 	id, _ := res.LastInsertId()
-	s.Audit(by.ID, projectID, "sitzung", id, "Protokoll angelegt", fmt.Sprintf("Nr. %d", nr))
+	s.Audit(by.ID, projectID, "sitzung", id, "Protokoll angelegt", fmt.Sprintf("%s Nr. %d", bereich, nr))
 	return s.Meeting(id)
 }
 
 // UpdateMeeting speichert, wenn niemand anders inzwischen gespeichert hat (sonst ErrConflict).
-func (s *Store) UpdateMeeting(id, version int64, datum string, data []byte, by User) (Meeting, error) {
-	res, err := s.db.Exec(`UPDATE meetings SET datum=?,data=?,version=version+1,updated_at=?,updated_by=? WHERE id=? AND version=?`,
-		datum, string(data), now(), by.ID, id, version)
+func (s *Store) UpdateMeeting(id, version int64, bereich string, offen bool, datum string, data []byte, by User) (Meeting, error) {
+	res, err := s.db.Exec(`UPDATE meetings SET bereich=?,offen=?,datum=?,data=?,version=version+1,updated_at=?,updated_by=? WHERE id=? AND version=?`,
+		bereich, offen, datum, string(data), now(), by.ID, id, version)
 	if err != nil {
 		return Meeting{}, err
 	}
@@ -1030,7 +1063,7 @@ func (s *Store) DeleteMeeting(m Meeting, by User) error {
 	if _, err := s.db.Exec("DELETE FROM meetings WHERE id=?", m.ID); err != nil {
 		return err
 	}
-	s.Audit(by.ID, m.ProjectID, "sitzung", m.ID, "Protokoll gelöscht", fmt.Sprintf("Nr. %d", m.Nr))
+	s.Audit(by.ID, m.ProjectID, "sitzung", m.ID, "Protokoll gelöscht", fmt.Sprintf("%s Nr. %d", m.Bereich, m.Nr))
 	return nil
 }
 

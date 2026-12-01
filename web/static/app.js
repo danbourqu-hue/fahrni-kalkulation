@@ -93,7 +93,7 @@ function shell(active) {
   const p = PROJ;
   const pl = p ? [["cockpit", "◔", "Projekt-Dashboard"], ["positionen", "01", "Positionen"], ["erfassung", "02", "Positionserfassung"], ["abschluss", "03", "Abschluss & Budget"], ["offerte", "04", "Offerte"], ["sitzungen", "05", "Sitzungen"], ["ansaetze", "06", "Ansätze"], ["kopfdaten", "07", "Kopfdaten"], ["protokoll", "08", "Protokoll"]] : [];
   root.innerHTML = `<div class="app"><nav class="side" aria-label="Navigation">${logo("Kalkulation")}
-   <div class="navlist"><a href="#/projekte" aria-current="${active === "projekte" ? "page" : "false"}"><span class="step">00</span>Projekte</a><a href="#/dashboard" aria-current="${active === "dashboard" ? "page" : "false"}"><span class="step">◔</span>Dashboard</a><a href="#/vorlage" aria-current="${active === "vorlage" ? "page" : "false"}"><span class="step">⧉</span>Projektvorlage</a>
+   <div class="navlist"><a href="#/projekte" aria-current="${active === "projekte" ? "page" : "false"}"><span class="step">00</span>Projekte</a><a href="#/dashboard" aria-current="${active === "dashboard" ? "page" : "false"}"><span class="step">◔</span>Dashboard</a><a href="#/sitzungen" aria-current="${active === "sitzungen" && !p ? "page" : "false"}"><span class="step">☰</span>Sitzungen</a><a href="#/vorlage" aria-current="${active === "vorlage" ? "page" : "false"}"><span class="step">⧉</span>Projektvorlage</a>
    ${pl.length ? `<div class="sep"></div>` + pl.map(([k, s, n]) => `<a href="#/p/${p.id}/${k}" aria-current="${active === k ? "page" : "false"}"><span class="step">${s}</span>${n}</a>`).join("") : ""}
    ${ME.role === "admin" ? `<div class="sep"></div><a href="#/benutzer" aria-current="${active === "benutzer" ? "page" : "false"}"><span class="step">⚙</span>Benutzer</a>` : ""}</div>
    <div class="foot">${esc(ME.name)} · ${esc({ admin: "Administrator", gl: "Geschäftsleitung", kalkulation: "Kalkulation", verkauf: "Verkauf (lesen)" }[ME.role])}<br>
@@ -761,65 +761,152 @@ const SITZ_DEF = () => ({
   bausteine: [{ k: "pendent", t: "Pendent, Antwort ausstehend." }, { k: "vorabzug", t: "Vorabzüge (genau) für Anfragen Einkauf?" }, { k: "freigabe", t: "Freigabe durch Bauherr / Architekt ausstehend." },
     { k: "termin", t: "Termin an der nächsten Sitzung festlegen." }, { k: "info", t: "Zur Kenntnisnahme, keine Aktion nötig." }, { k: "erledigt", t: "Erledigt gemäss Besprechung." }] });
 let SV = null;
-async function sitzVorlagen() { if (!SV) { const v = await api("GET", "/api/sitzung-vorlagen"); SV = v && v.vorlagen ? v : SITZ_DEF(); } return SV; }
+async function sitzVorlagen() { if (!SV) { const v = await api("GET", "/api/sitzung-vorlagen"); SV = v && v.vorlagen ? v : SITZ_DEF(); if (!SV.bereiche) SV.bereiche = [...BEREICHE]; } return SV; }
 async function saveSV() { await api("PUT", "/api/sitzung-vorlagen", SV); }
 const today = () => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
 const dch = v => v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v.slice(8, 10) + "." + v.slice(5, 7) + "." + v.slice(2, 4) : (v || "");
-function sitzNeu(prev, vorl) {
-  const p = PROJ;
-  if (!prev) return { vorlage: vorl.name, titel: "Aufgaben & Pendenzen", projektnummer: p.kalk_nr || "", ort: "Lyss", datum: today(), zeit: "", firma: "Fahrni Fassadensysteme AG", intern: ME.name, extern: "", entschuldigt: "",
-    ende: "", protokoll: ME.name, verteiler: "Projektteam", naechste: "", kap: vorl.kap.map(k => ({ t: k.t, items: k.items.map(x => ({ t: x, n: "", wer: "", wann: "", ok: "", rot: false, std: true })) })) };
+const BEREICHE = ["Auftragsabwicklung", "Kalkulation", "Verkauf", "Administration", "Buchhaltung", "TB", "Entwicklung", "Technik", "GL", "EGL", "VR", "Beschaffung", "Produktion", "PKS", "PAS", "Blech AVOR", "Intern", "Allgemein", "Verschiedenes"];
+const OFFEN_DEF = ["Allgemein", "Intern", "Verschiedenes"];
+function vorlageFor(bereich, project) {
+  const V = SV.vorlagen, by = n => V.find(v => v.name.toLowerCase() === (n || "").toLowerCase());
+  return by(bereich) || (project ? V.find(v => v.name.startsWith("Auftragsabwicklung")) : null) || by("Allgemeine Sitzung") || V[0];
+}
+function sitzNeu(prev, vorl, ctx) {
+  if (!prev) return { vorlage: vorl.name, titel: "Aufgaben & Pendenzen", bereich: ctx.bereich, offen: !!ctx.offen, projektnummer: ctx.project?.kalk_nr || "", ort: "Lyss", datum: today(), zeit: "",
+    firma: "Fahrni Fassadensysteme AG", intern: ME.name, extern: "", entschuldigt: "", ende: "", protokoll: ME.name, verteiler: ctx.project ? "Projektteam" : ctx.bereich, naechste: "",
+    kap: vorl.kap.map(k => ({ t: k.t, items: k.items.map(x => ({ t: x, n: "", wer: "", wann: "", ok: "", rot: false, std: true })) })) };
   // Offene Punkte gehen mit, erledigte Standardpunkte werden leer, erledigte eigene Punkte fallen weg.
   return { ...prev, datum: today(), zeit: "", ende: "", entschuldigt: "",
     kap: prev.kap.map(k => ({ t: k.t, items: k.items.filter(i => !i.ok || i.std).map(i => i.ok ? { t: i.t, n: "", wer: "", wann: "", ok: "", rot: false, std: true } : { ...i }) })) };
 }
+// Eine Serie sind die Protokolle eines Projekts oder, ohne Projekt, eines Bereichs.
+async function sitzCreate(ctx, vorl, prevId) {
+  const prev = prevId ? (await api("GET", `/api/sitzungen/${prevId}`)).data : null;
+  const d = sitzNeu(prev, vorl, ctx);
+  const x = await api("POST", "/api/sitzungen", { project_id: ctx.project?.id || 0, bereich: d.bereich, offen: !!d.offen, datum: d.datum, data: d });
+  toast(prev ? `Protokoll Nr. ${x.nr} angelegt. Offene Punkte sind übernommen.` : `Protokoll Nr. ${x.nr} angelegt.`);
+  return x;
+}
+function bereichList() { return uniq([...(SV.bereiche || BEREICHE)]); }
+async function addBereich(b) { if (b && !bereichList().some(x => x.toLowerCase() === b.toLowerCase())) { SV.bereiche = [...bereichList(), b]; try { await saveSV(); } catch (e) { /* Liste bleibt lokal */ } } }
+
+// Übersicht aller Protokolle (mit und ohne Projekt).
+async function vSitzListe() {
+  PROJ = null; const V = shell("sitzungen"), ro = !canEdit();
+  V.innerHTML = `<p class="muted">Lade Sitzungen …</p>`;
+  const [list] = await Promise.all([api("GET", "/api/sitzungen"), sitzVorlagen()]);
+  let f = sessionStorage.getItem("sitzBereich") || "", q = "";
+  const draw = () => {
+    const L = list.filter(m => (!f || m.bereich === f) && (!q || (m.bereich + " " + m.projekt).toLowerCase().includes(q.toLowerCase())));
+    const used = uniq(list.map(m => m.bereich));
+    V.innerHTML = `<div class="spread"><div><h1>Sitzungen</h1><div class="muted">Protokolle zu Projekten und zu Bereichen wie GL, Buchhaltung oder Produktion. Du siehst die Protokolle deiner Projekte, deiner Abteilung, deine eigenen und die offenen.</div></div>
+      ${ro ? "" : `<button class="btn primary" id="sneu">Neue Sitzung</button>`}</div>
+     <div class="row dfilter"><label class="field"><span class="hint">Bereich</span><select id="sf-b"><option value="">Alle Bereiche</option>${used.map(b => `<option ${b === f ? "selected" : ""}>${esc(b)}</option>`).join("")}</select></label>
+      <label class="field"><span class="hint">Suchen</span><input id="sf-q" value="${esc(q)}" placeholder="Bereich oder Projekt"></label></div>
+     <div class="tbl-wrap"><table><thead><tr><th>Datum</th><th>Bereich</th><th>Nr.</th><th>Projekt</th><th>Sichtbar</th><th>Zuletzt</th></tr></thead><tbody>
+      ${L.map(m => `<tr class="click" data-h="${m.project_id ? `#/p/${m.project_id}/sitzungen/${m.id}` : `#/sitzungen/${m.id}`}"><td class="mono">${esc(dch(m.datum))}</td><td><b>${esc(m.bereich || "–")}</b></td><td>${m.nr}</td><td>${esc(m.projekt || "")}</td>
+        <td class="hint">${m.project_id ? "Projektteam" : m.offen ? "alle" : "Bereich / GL"}</td><td class="hint">${esc(m.updated_by)} · ${esc(when(m.updated_at))}</td></tr>`).join("") || `<tr><td colspan="6" class="muted">Noch keine Sitzung erfasst.</td></tr>`}</tbody></table></div>`;
+    V.querySelectorAll("tr[data-h]").forEach(r => r.onclick = () => location.hash = r.dataset.h);
+    $("#sf-b").onchange = e => { f = e.target.value; sessionStorage.setItem("sitzBereich", f); draw(); };
+    $("#sf-q").oninput = e => { q = e.target.value; const pos = e.target.selectionStart; draw(); const i = $("#sf-q"); i.focus(); i.selectionStart = i.selectionEnd = pos; };
+    if (!ro) $("#sneu").onclick = () => neuDialog(list);
+  };
+  draw();
+}
+async function neuDialog(list) {
+  let projs = [];
+  try { projs = await api("GET", "/api/projekte"); } catch (e) { /* ohne Projektliste */ }
+  const dl = $("#dlg");
+  dl.innerHTML = `<form method="dialog" style="display:flex;flex-direction:column;gap:12px;min-width:min(480px,86vw)"><h3>Neue Sitzung</h3>
+    <div class="field"><label for="nb">Bereich</label><input id="nb" list="nbl" required placeholder="z. B. GL, Buchhaltung, Produktion"><datalist id="nbl">${bereichList().map(b => `<option value="${esc(b)}">`).join("")}</datalist><span class="hint">Ein neuer Name wird in die Liste der Bereiche aufgenommen.</span></div>
+    <div class="field"><label for="np">Projekt (optional)</label><select id="np"><option value="">Ohne Projekt</option>${projs.map(p => `<option value="${p.id}">${esc([p.kalk_nr, p.name].filter(Boolean).join(" · "))}</option>`).join("")}</select></div>
+    <div class="field"><label for="nv">Vorlage</label><select id="nv">${SV.vorlagen.map((v, i) => `<option value="${i}">${esc(v.name)}</option>`).join("")}</select></div>
+    <label><input type="checkbox" id="no"> Für alle sichtbar (sonst nur Bereich, GL und du)</label>
+    <p class="hint" id="nhint"></p>
+    <div class="row"><button class="btn primary" value="ok">Anlegen</button><button class="btn" value="no" formnovalidate>Abbrechen</button></div></form>`;
+  const sync = () => {
+    const b = $("#nb").value.trim(), pid = +$("#np").value, pr = projs.find(p => p.id === pid);
+    $("#nv").value = String(SV.vorlagen.indexOf(vorlageFor(b, pr)));
+    $("#no").checked = OFFEN_DEF.includes(b); $("#no").disabled = !!pr;
+    const prev = list.find(m => pr ? m.project_id === pid : !m.project_id && m.bereich.toLowerCase() === b.toLowerCase());
+    $("#nhint").textContent = prev ? `Es gibt schon Protokoll Nr. ${prev.nr} vom ${dch(prev.datum)}. Das neue übernimmt dessen offene Punkte und Struktur.` : "";
+  };
+  $("#nb").oninput = sync; $("#np").onchange = sync;
+  dl.onclose = async () => {
+    if (dl.returnValue !== "ok") return;
+    const b = $("#nb").value.trim(); if (!b) return;
+    const pid = +$("#np").value, pr = projs.find(p => p.id === pid);
+    const prev = list.find(m => pr ? m.project_id === pid : !m.project_id && m.bereich.toLowerCase() === b.toLowerCase());
+    try { await addBereich(b); const x = await sitzCreate({ project: pr, bereich: b, offen: !pr && $("#no").checked }, SV.vorlagen[+$("#nv").value], prev?.id);
+      location.hash = pr ? `#/p/${pr.id}/sitzungen/${x.id}` : `#/sitzungen/${x.id}`; } catch (e) { fail(e); }
+  };
+  dl.showModal();
+}
+// Protokolle eines Projekts (Menü im Projekt).
 async function vSitzungen(mid) {
-  const V = shell("sitzungen"), ro = !canEdit(), p = PROJ;
+  const p = PROJ;
   const [list] = await Promise.all([api("GET", `/api/projekte/${p.id}/sitzungen`), sitzVorlagen()]);
   if (!mid && list.length) { location.replace(`#/p/${p.id}/sitzungen/${list[0].id}`); return; }
-  const M = mid ? await api("GET", `/api/projekte/${p.id}/sitzungen/${mid}`) : null;
-  const neu = async (vorl) => { try { const prev = list.length && !vorl ? (await api("GET", `/api/projekte/${p.id}/sitzungen/${list[0].id}`)).data : null; const d = sitzNeu(prev, vorl);
-    const x = await api("POST", `/api/projekte/${p.id}/sitzungen`, { datum: d.datum, data: d }); location.hash = `#/p/${p.id}/sitzungen/${x.id}`; toast(prev ? `Protokoll Nr. ${x.nr} angelegt. Offene Punkte sind übernommen.` : "Protokoll Nr. 1 angelegt."); } catch (e) { fail(e); } };
-  const chips = `<div class="chips">${list.map(x => `<a class="chip" href="#/p/${p.id}/sitzungen/${x.id}" aria-pressed="${M && M.id === x.id}">Nr. ${x.nr} · ${esc(dch(x.datum))}</a>`).join("")}</div>`;
-  if (!M) {
-    V.innerHTML = projHeader() + `<div class="card" style="margin-top:16px"><h3>Sitzungsprotokoll / Aufgaben & Pendenzen</h3><p class="muted" style="margin:8px 0 14px">Noch kein Protokoll. Wähle die Vorlage für deinen Bereich. Kapitel und Punkte kannst du danach frei ändern.</p>
-      ${ro ? "" : `<div class="row"><label class="field"><span class="hint">Vorlage</span><select id="svorl">${SV.vorlagen.map((v, i) => `<option value="${i}">${esc(v.name)}</option>`).join("")}</select></label><button class="btn primary" id="sneu" style="align-self:flex-end">Erstes Protokoll anlegen</button></div>`}</div>`;
-    if (!ro) $("#sneu").onclick = () => neu(SV.vorlagen[+$("#svorl").value]);
+  const V = shell("sitzungen"), ro = !canEdit();
+  if (!mid) {
+    V.innerHTML = projHeader() + `<div class="card" style="margin-top:16px"><h3>Sitzungsprotokoll / Aufgaben & Pendenzen</h3><p class="muted" style="margin:8px 0 14px">Noch kein Protokoll zu diesem Projekt. Wähle Bereich und Vorlage. Kapitel und Punkte kannst du danach frei ändern.</p>
+      ${ro ? "" : `<div class="row"><label class="field"><span class="hint">Bereich</span><input id="sb" list="sbl" value="Auftragsabwicklung"><datalist id="sbl">${bereichList().map(b => `<option value="${esc(b)}">`).join("")}</datalist></label>
+       <label class="field"><span class="hint">Vorlage</span><select id="svorl">${SV.vorlagen.map((v, i) => `<option value="${i}" ${v === vorlageFor("Auftragsabwicklung", p) ? "selected" : ""}>${esc(v.name)}</option>`).join("")}</select></label><button class="btn primary" id="sneu" style="align-self:flex-end">Erstes Protokoll anlegen</button></div>`}</div>`;
+    if (!ro) {
+      $("#sb").oninput = e => $("#svorl").value = String(SV.vorlagen.indexOf(vorlageFor(e.target.value, p)));
+      $("#sneu").onclick = async () => { try { const b = $("#sb").value.trim() || "Auftragsabwicklung"; await addBereich(b); const x = await sitzCreate({ project: p, bereich: b }, SV.vorlagen[+$("#svorl").value]); location.hash = `#/p/${p.id}/sitzungen/${x.id}`; } catch (e) { fail(e); } };
+    }
     return;
   }
-  const d = M.data, dis = ro ? "disabled" : "", isLast = list[0]?.id === M.id;
+  const M = await api("GET", `/api/sitzungen/${mid}`);
+  sitzEditor(V, M, list, { hash: `#/p/${p.id}/sitzungen/`, head: projHeader, project: p });
+}
+// Protokoll ohne Projekt (Menü «Sitzungen»).
+async function vSitzung(mid) {
+  PROJ = null; const V = shell("sitzungen");
+  const [M] = await Promise.all([api("GET", `/api/sitzungen/${mid}`), sitzVorlagen()]);
+  if (M.project_id) { location.replace(`#/p/${M.project_id}/sitzungen/${M.id}`); return; }
+  const list = (await api("GET", "/api/sitzungen")).filter(m => !m.project_id && m.bereich === M.bereich);
+  sitzEditor(V, M, list, { hash: "#/sitzungen/", head: () => `<div class="crumbs"><a href="#/sitzungen">Sitzungen</a> / ${esc(M.bereich)}</div><h1>${esc(M.bereich)}</h1>` });
+}
+function sitzEditor(V, M, list, o) {
+  const ro = !canEdit(), d = M.data, dis = ro ? "disabled" : "", isLast = list[0]?.id === M.id;
+  d.bereich = d.bereich || M.bereich; d.offen = M.offen;
   let onlyFilled = sessionStorage.getItem("sitzVoll") === "1";
   const kuerzel = () => uniq((d.intern + "," + d.extern).split(/[,;\/]+/).map(x => x.trim()));
-  const hf = (k, l, cls = "") => `<div class="field ${cls}"><label for="s-${k}">${l}</label><input id="s-${k}" data-s="${k}" value="${esc(d[k] || "")}" ${dis}${k === "datum" ? ` type="date"` : ""}></div>`;
+  const hf = (k, l, cls = "") => `<div class="field ${cls}"><label for="s-${k}">${l}</label><input id="s-${k}" data-s="${k}" value="${esc(d[k] || "")}" ${dis}${k === "datum" ? ` type="date"` : ""}${k === "bereich" ? ` list="s-bl"` : ""}></div>`;
   const row = (ki, ii, it) => {
     const has = it.n || it.wer || it.wann || it.ok || it.rot || !it.std;
     return `<tr class="sp-row${it.ok ? " ok" : ""}${it.rot ? " rot" : ""}" data-k="${ki}" data-i="${ii}" ${onlyFilled && !has ? "hidden" : ""}><td class="mono">${ki + 1}.${ii + 1}</td>
-      <td><input class="sp-t" data-f="t" value="${esc(it.t)}" placeholder="Punkt" ${dis} aria-label="Beschrieb ${ki + 1}.${ii + 1}"><textarea class="sp-n" data-f="n" rows="${Math.max(1, (it.n || "").split("\n").length)}" placeholder="Notiz …" ${dis} aria-label="Notiz ${ki + 1}.${ii + 1}">${esc(it.n)}</textarea></td>
+      <td><input class="sp-t" data-f="t" value="${esc(it.t)}" placeholder="Punkt" ${dis} aria-label="Beschrieb ${ki + 1}.${ii + 1}"><textarea class="sp-n" data-f="n" rows="${Math.max(1, (it.n || "").split("\n").length)}" placeholder="Notiz … («/» für Textbausteine)" ${dis} aria-label="Notiz ${ki + 1}.${ii + 1}">${esc(it.n)}</textarea></td>
       <td><input class="sp-w" data-f="wer" value="${esc(it.wer)}" list="s-kz" ${dis} aria-label="Wer"></td><td><input class="sp-w" data-f="wann" value="${esc(it.wann)}" placeholder="TT.MM. / KW" ${dis} aria-label="Wann"></td>
       <td class="c"><label class="sp-ok" title="${it.ok ? "Erledigt am " + esc(dch(it.ok)) : "Als erledigt markieren"}"><input type="checkbox" data-f="ok" ${it.ok ? "checked" : ""} ${dis}> <span>${it.ok ? esc(dch(it.ok)) : ""}</span></label></td>
       <td class="c">${ro ? "" : `<button type="button" class="btn small sp-rot" data-act="rot" aria-pressed="${!!it.rot}" title="Wichtig (rot)">!</button> <button type="button" class="btn small" data-act="del" title="Punkt entfernen" aria-label="Punkt entfernen">×</button>`}</td></tr>`;
   };
+  const next = async () => { try { await save(); const vorl = vorlageFor(d.bereich, o.project); const x = await sitzCreate({ project: o.project, bereich: d.bereich, offen: d.offen }, vorl, list[0]?.id); location.hash = o.hash + x.id; } catch (e) { fail(e); } };
   const draw = () => {
-    V.innerHTML = projHeader() + `<div class="spread" style="margin-top:14px">${chips}<div class="row">${ro ? "" : `<button class="btn" id="sneu">${list.length ? "Nächstes Protokoll" : "Neues Protokoll"}</button>`}
-      <button class="btn" id="spend">Pendenzenliste drucken / PDF</button><button class="btn primary" id="sprt">Protokoll drucken / PDF</button></div></div>
-     <form class="card" id="sf" style="margin-top:12px" onsubmit="return false"><div class="spread"><h3>Sitzungsprotokoll Nr. ${M.nr} / ${esc(d.titel || "Aufgaben & Pendenzen")}</h3><span class="saved" id="ssaved">${M.updated_by ? "Zuletzt gespeichert von " + esc(M.updated_by) : ""}</span></div>
+    V.innerHTML = o.head() + `<div class="spread" style="margin-top:14px"><div class="chips">${list.map(x => `<a class="chip" href="${o.hash}${x.id}" aria-pressed="${M.id === x.id}">Nr. ${x.nr} · ${esc(dch(x.datum))}</a>`).join("")}</div>
+      <div class="row">${ro ? "" : `<button class="btn" id="sneu">Nächstes Protokoll</button>`}<button class="btn" id="spend">Pendenzenliste drucken / PDF</button><button class="btn primary" id="sprt">Protokoll drucken / PDF</button></div></div>
+     <form class="card" id="sf" style="margin-top:12px"><div class="spread"><h3>Sitzungsprotokoll Nr. ${M.nr} / ${esc(d.titel || "Aufgaben & Pendenzen")}</h3><span class="saved" id="ssaved">${M.updated_by ? "Zuletzt gespeichert von " + esc(M.updated_by) : ""}</span></div>
       ${isLast ? "" : `<p class="hint" style="color:var(--warn)">Das ist ein älteres Protokoll. Neue Einträge gehören ins neuste.</p>`}
-      <div class="fields sp-head">${hf("titel", "Titel (nach «Sitzungsprotokoll Nr.»)", "wide")}${hf("bereich", "Bereich (z. B. Auftragsabwicklung, AVOR, Montage)", "wide")}${hf("projektnummer", "Projektnummer")}${hf("ort", "Örtlichkeit")}${hf("datum", "Datum")}${hf("zeit", "Zeit")}
-       ${hf("intern", "Teilnehmer intern (Kürzel, mit Komma)", "wide")}${hf("extern", "Teilnehmer extern (Name / Firma)", "wide")}${hf("entschuldigt", "Entschuldigt", "wide")}</div>
-      <datalist id="s-kz">${kuerzel().map(k => `<option value="${esc(k)}">`).join("")}</datalist>
+      <div class="fields sp-head">${hf("titel", "Titel (nach «Sitzungsprotokoll Nr.»)", "wide")}${hf("bereich", "Bereich", "wide")}${hf("projektnummer", o.project ? "Projektnummer" : "Nummer / Referenz")}${hf("ort", "Örtlichkeit")}${hf("datum", "Datum")}${hf("zeit", "Zeit")}
+       ${hf("intern", "Teilnehmer intern (Kürzel, mit Komma)", "wide")}${hf("extern", "Teilnehmer extern (Name / Firma)", "wide")}${hf("entschuldigt", "Entschuldigt", "wide")}
+       ${o.project ? "" : `<div class="field wide"><label>Sichtbar für</label><label style="padding-top:8px"><input type="checkbox" id="s-offen" ${d.offen ? "checked" : ""} ${dis}> alle Benutzer (sonst Abteilung «${esc(d.bereich)}», GL und wer es angelegt hat)</label></div>`}</div>
+      <datalist id="s-kz">${kuerzel().map(k => `<option value="${esc(k)}">`).join("")}</datalist><datalist id="s-bl">${bereichList().map(b => `<option value="${esc(b)}">`).join("")}</datalist>
       <div class="row" style="margin:14px 0 4px"><label class="hint"><input type="checkbox" id="svoll" ${onlyFilled ? "checked" : ""}> Nur Punkte mit Eintrag zeigen</label><span class="hint">Rot = wichtig. Erledigt setzt das heutige Datum. In einer Notiz «/» tippen für Textbausteine.</span></div>
       <div class="tbl-wrap"><table class="sp-t-tab"><thead><tr><th>Ref.</th><th>Beschrieb / Notiz</th><th>Wer</th><th>Wann</th><th>Erledigt</th><th></th></tr></thead>
        ${d.kap.map((k, ki) => `<tbody><tr class="sp-kap" data-kap="${ki}"><td>${ki + 1}.</td><td colspan="3"><input class="sp-t sp-kt" data-kt="${ki}" value="${esc(k.t)}" ${dis} aria-label="Kapitel ${ki + 1}"></td><td class="hint">${k.items.filter(i => !i.ok && (i.n || i.wer)).length} offen</td><td class="c">${ro ? "" : `<button type="button" class="btn small" data-add="${ki}">+ Punkt</button>${k.items.length ? "" : ` <button type="button" class="btn small" data-delk="${ki}" aria-label="Kapitel entfernen">×</button>`}`}</td></tr>
         ${k.items.map((it, ii) => row(ki, ii, it)).join("")}</tbody>`).join("")}</table></div>
-      ${ro ? "" : `<div class="row" style="margin-top:8px"><button type="button" class="btn small" id="skap">+ Kapitel</button><button type="button" class="btn small" id="svsave">Struktur als Vorlage speichern</button><button type="button" class="btn small" id="sbst">Textbausteine verwalten</button></div>`}
+      ${ro ? "" : `<div class="row" style="margin-top:8px"><button type="button" class="btn small" id="skap">+ Kapitel</button><button type="button" class="btn small" id="svsave">Struktur als Vorlage speichern</button><button type="button" class="btn small" id="sbst">Textbausteine, Bereiche und Vorlagen</button></div>`}
       <div class="fields sp-head" style="margin-top:14px">${hf("ende", "Sitzung Ende")}${hf("protokoll", "Protokollführer")}${hf("verteiler", "Verteiler")}${hf("naechste", "Nächste Sitzung")}</div>
-      ${ro || list.length > 1 && !isLast ? "" : `<div class="row" style="margin-top:14px"><button type="button" class="btn" id="sdel" style="color:var(--bad)">Protokoll löschen</button></div>`}</form>`;
-    $("#sprt").onclick = () => printSitzung(M, d, false);
-    $("#spend").onclick = () => printSitzung(M, d, true);
+      ${ro || !isLast ? "" : `<div class="row" style="margin-top:14px"><button type="button" class="btn" id="sdel" style="color:var(--bad)">Protokoll löschen</button></div>`}</form>`;
+    $("#sprt").onclick = () => printSitzung(M, d, false, o.project);
+    $("#spend").onclick = () => printSitzung(M, d, true, o.project);
+    $("#sf").onsubmit = e => e.preventDefault();
     $("#svoll").onchange = e => { onlyFilled = e.target.checked; sessionStorage.setItem("sitzVoll", onlyFilled ? "1" : "0"); draw(); };
     if (ro) return;
-    $("#sneu").onclick = async () => { await save(); neu(); };
-    if ($("#sdel")) $("#sdel").onclick = () => confirmDlg(`Protokoll Nr. ${M.nr} löschen?`, "Löschen", async () => { try { await api("DELETE", `/api/projekte/${p.id}/sitzungen/${M.id}`); location.hash = `#/p/${p.id}/sitzungen`; } catch (e) { fail(e); } });
+    $("#sneu").onclick = next;
+    if ($("#sdel")) $("#sdel").onclick = () => confirmDlg(`Protokoll Nr. ${M.nr} löschen?`, "Löschen", async () => { try { await api("DELETE", `/api/sitzungen/${M.id}`); location.hash = o.project ? `#/p/${o.project.id}/sitzungen` : "#/sitzungen"; } catch (e) { fail(e); } });
     const f = $("#sf");
     f.oninput = e => {
       const t = e.target;
@@ -832,6 +919,8 @@ async function vSitzungen(mid) {
     };
     f.onchange = e => {
       const t = e.target, r = t.closest(".sp-row");
+      if (t.id === "s-offen") { d.offen = t.checked; dirtySave(); }
+      if (t.dataset.s === "bereich") addBereich(t.value.trim());
       if (r && t.dataset.f === "ok") { const it = d.kap[+r.dataset.k].items[+r.dataset.i]; it.ok = t.checked ? today() : ""; r.classList.toggle("ok", !!it.ok); t.nextElementSibling.textContent = dch(it.ok); dirtySave(); }
       if (t.dataset.s === "intern" || t.dataset.s === "extern") $("#s-kz").innerHTML = kuerzel().map(k => `<option value="${esc(k)}">`).join("");
     };
@@ -851,10 +940,10 @@ async function vSitzungen(mid) {
   let timer, busy = null;
   const dirtySave = () => { $("#ssaved").textContent = "Ungespeicherte Änderungen …"; clearTimeout(timer); timer = setTimeout(save, 700); };
   async function save() {
-    clearTimeout(timer); if (busy) await busy;
+    clearTimeout(timer); timer = null; if (busy) await busy;
     busy = (async () => {
-      try { const x = await api("PUT", `/api/projekte/${p.id}/sitzungen/${M.id}`, { version: M.version, datum: d.datum, data: d }); M.version = x.version; if ($("#ssaved")) $("#ssaved").textContent = "Gespeichert"; }
-      catch (e) { if (e.status === 409) { toast("Jemand anderes hat das Protokoll inzwischen geändert. Die aktuelle Version wird geladen."); vSitzungen(M.id); } else fail(e); }
+      try { const x = await api("PUT", `/api/sitzungen/${M.id}`, { version: M.version, bereich: d.bereich || M.bereich, offen: !!d.offen, datum: d.datum, data: d }); M.version = x.version; if ($("#ssaved")) $("#ssaved").textContent = "Gespeichert"; }
+      catch (e) { if (e.status === 409) { toast("Jemand anderes hat das Protokoll inzwischen geändert. Die aktuelle Version wird geladen."); route(); } else fail(e); }
     })();
     await busy; busy = null;
   }
@@ -899,21 +988,23 @@ function saveAsVorlage(d) {
 }
 function editBausteine() {
   const dl = $("#dlg");
-  dl.innerHTML = `<form method="dialog" style="display:flex;flex-direction:column;gap:12px;min-width:min(620px,86vw)"><h3>Textbausteine und Vorlagen</h3>
+  dl.innerHTML = `<form method="dialog" style="display:flex;flex-direction:column;gap:12px;min-width:min(620px,86vw)"><h3>Textbausteine, Bereiche und Vorlagen</h3>
     <p class="hint">Eine Zeile pro Baustein: Kürzel, Doppelpunkt, Text. In einer Notiz «/Kürzel» tippen und mit Enter einfügen. Gilt für alle Benutzer.</p>
     <textarea id="bst" rows="12" style="font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px">${esc(SV.bausteine.map(b => b.k + ": " + b.t).join("\n"))}</textarea>
+    <div class="field"><label for="bber">Bereiche (einer pro Zeile)</label><textarea id="bber" rows="6" style="font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px">${esc(bereichList().join("\n"))}</textarea></div>
     <div class="field"><label>Vorlagen (Häkchen entfernen = löschen)</label>${SV.vorlagen.map((v, i) => `<label><input type="checkbox" data-v="${i}" checked> ${esc(v.name)} <span class="hint">${v.kap.length} Kapitel</span></label>`).join("")}</div>
     <div class="row"><button class="btn primary" value="ok">Speichern</button><button class="btn" value="no">Abbrechen</button></div></form>`;
   dl.onclose = async () => { if (dl.returnValue !== "ok") return;
     SV.bausteine = $("#bst").value.split("\n").map(l => { const i = l.indexOf(":"); return i > 0 ? { k: l.slice(0, i).trim().replace(/\s+/g, "-"), t: l.slice(i + 1).trim() } : null; }).filter(b => b && b.k && b.t);
+    const ber = uniq($("#bber").value.split("\n").map(x => x.trim())); if (ber.length) SV.bereiche = ber;
     const keep = [...dl.querySelectorAll("[data-v]")].filter(c => c.checked).map(c => SV.vorlagen[+c.dataset.v]);
     if (keep.length) SV.vorlagen = keep;
-    try { await saveSV(); toast("Textbausteine und Vorlagen gespeichert."); } catch (e) { fail(e); } };
+    try { await saveSV(); toast("Textbausteine, Bereiche und Vorlagen gespeichert."); } catch (e) { fail(e); } };
   dl.showModal();
 }
 
-function printSitzung(M, d, pend) {
-  const p = PROJ, line = v => esc(v || "").replace(/\n/g, "<br>");
+function printSitzung(M, d, pend, proj) {
+  const p = proj || { name: "" }, line = v => esc(v || "").replace(/\n/g, "<br>");
   const open = it => !it.ok && (it.n || it.wer || it.wann || it.rot || !it.std);
   let body = "";
   d.kap.forEach((k, ki) => {
@@ -926,15 +1017,15 @@ function printSitzung(M, d, pend) {
   const title = `Sitzungsprotokoll Nr. ${M.nr} / ${pend ? "Pendenzenliste" : (d.titel || "Aufgaben & Pendenzen")}`;
   const html = `<div class="sp">
    <table class="sp-title"><tr><td>${esc(title)}</td><td class="sp-logo"><img src="logo.png" alt="FAHRNI façade systems"></td></tr></table>
-   <table class="sp-kopf"><colgroup><col style="width:24mm"><col style="width:38%"><col style="width:28%"><col></colgroup><tr><th>Projektname:</th><td>${esc(p.name)}</td><th>Projektnummer:</th><td>${esc(d.projektnummer)}</td></tr>
-    ${d.bereich ? `<tr><th>Bereich:</th><td colspan="3">${esc(d.bereich)}</td></tr>` : ""}<tr><th>Örtlichkeit:</th><td>${esc(d.ort)}</td><th>Datum/Zeit:</th><td class="sp-blue">${esc(dch(d.datum))}${d.zeit ? " / " + esc(d.zeit) : ""}</td></tr>
+   <table class="sp-kopf"><colgroup><col style="width:24mm"><col style="width:38%"><col style="width:28%"><col></colgroup><tr><th>${proj ? "Projektname:" : "Bereich:"}</th><td>${esc(proj ? p.name : d.bereich)}</td><th>${proj ? "Projektnummer:" : "Nummer:"}</th><td>${esc(d.projektnummer)}</td></tr>
+    ${proj && d.bereich ? `<tr><th>Bereich:</th><td colspan="3">${esc(d.bereich)}</td></tr>` : ""}<tr><th>Örtlichkeit:</th><td>${esc(d.ort)}</td><th>Datum/Zeit:</th><td class="sp-blue">${esc(dch(d.datum))}${d.zeit ? " / " + esc(d.zeit) : ""}</td></tr>
     <tr><th rowspan="2">Teilnehmer:</th><td><b>Intern</b><br><b>${esc(d.firma)}</b></td><td><b>Extern</b><br><b>Name / Firmenname</b></td><td><b>Entschuldigt</b><br><b>Name / Firmenname</b></td></tr>
     <tr><td>${line(d.intern)}</td><td>${line(d.extern)}</td><td>${line(d.entschuldigt)}</td></tr></table>
    <table class="sp-items"><thead><tr><th>Ref.</th><th>Beschrieb</th><th>Wer</th><th>Wann</th><th>Erledigt</th></tr></thead><tbody>${body || `<tr><td></td><td>Keine offenen Punkte.</td><td></td><td></td><td></td></tr>`}</tbody></table>
    <table class="sp-fuss"><tr><th>Sitzung Ende / Protokollführer:</th><td>${esc([d.ende, d.protokoll].filter(Boolean).join(" / "))}</td></tr><tr><th>Verteiler:</th><td>${esc(d.verteiler)}</td></tr><tr><th>Nächste Sitzung:</th><td>${esc(d.naechste)}</td></tr></table>
-   <p class="sp-copy">© Copyright by Fahrni Fassadensysteme AG · ${esc(p.name)} · ${esc(title)}</p></div>`;
+   <p class="sp-copy">© Copyright by Fahrni Fassadensysteme AG · ${esc(proj ? p.name : d.bereich)} · ${esc(title)}</p></div>`;
   const el = $("#print"); el.innerHTML = html;
-  const old = document.title; document.title = [title.replace(" / ", " "), p.name].join(" ");
+  const old = document.title; document.title = [title.replace(" / ", " "), proj ? p.name : d.bereich].join(" ");
   const done = () => { document.title = old; el.innerHTML = ""; window.removeEventListener("afterprint", done); };
   window.addEventListener("afterprint", done);
   const img = el.querySelector("img");
@@ -1191,6 +1282,7 @@ async function route() {
     if (h[0] === "benutzer" && ME.role === "admin") return await vBenutzer();
     if (h[0] === "vorlage") return await vVorlage();
     if (h[0] === "dashboard") return await vDashboard();
+    if (h[0] === "sitzungen") return h[1] ? await vSitzung(h[1]) : await vSitzListe();
     if (h[0] === "p" && h[1]) {
       const id = +h[1];
       if (!PROJ || PROJ.id !== id || h[2] === "positionen") await loadProject(id);
