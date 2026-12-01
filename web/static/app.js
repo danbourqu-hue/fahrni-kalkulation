@@ -91,7 +91,7 @@ function showChangePw(forced) {
 /* ---------- Gerüst ---------- */
 function shell(active) {
   const p = PROJ;
-  const pl = p ? [["cockpit", "◔", "Projekt-Dashboard"], ["positionen", "01", "Positionen"], ["erfassung", "02", "Positionserfassung"], ["abschluss", "03", "Abschluss & Budget"], ["offerte", "04", "Offerte"], ["ansaetze", "05", "Ansätze"], ["kopfdaten", "06", "Kopfdaten"], ["protokoll", "07", "Protokoll"]] : [];
+  const pl = p ? [["cockpit", "◔", "Projekt-Dashboard"], ["positionen", "01", "Positionen"], ["erfassung", "02", "Positionserfassung"], ["abschluss", "03", "Abschluss & Budget"], ["offerte", "04", "Offerte"], ["sitzungen", "05", "Sitzungen"], ["ansaetze", "06", "Ansätze"], ["kopfdaten", "07", "Kopfdaten"], ["protokoll", "08", "Protokoll"]] : [];
   root.innerHTML = `<div class="app"><nav class="side" aria-label="Navigation">${logo("Kalkulation")}
    <div class="navlist"><a href="#/projekte" aria-current="${active === "projekte" ? "page" : "false"}"><span class="step">00</span>Projekte</a><a href="#/dashboard" aria-current="${active === "dashboard" ? "page" : "false"}"><span class="step">◔</span>Dashboard</a><a href="#/vorlage" aria-current="${active === "vorlage" ? "page" : "false"}"><span class="step">⧉</span>Projektvorlage</a>
    ${pl.length ? `<div class="sep"></div>` + pl.map(([k, s, n]) => `<a href="#/p/${p.id}/${k}" aria-current="${active === k ? "page" : "false"}"><span class="step">${s}</span>${n}</a>`).join("") : ""}
@@ -742,6 +742,205 @@ async function vCockpit() {
   tipLayer(V);
 }
 
+/* ---------- Sitzungsprotokoll (Aufgaben & Pendenzen) ---------- */
+// Aufbau wie das Fahrni-Formular «Sitzungsprotokoll / Aufgaben & Pendenzen»: 7 Kapitel mit Standardpunkten.
+const SITZ_KAP = [
+  ["Planung", ["Planverzeichnis / Transmittalsheet (AU 2.03.52)", "Externe Pläne", "Ansichtspläne", "Schnittpläne / Freigabepläne", "Werkstattpläne / Stücklisten", "Bauphysikalische / Statische Nachweise", "Teststand", "Nachweise", "Datenblätter", "Bemusterung"]],
+  ["Beschaffung", ["Unterkonstruktionsteile", "Stahlbau", "Profile Fahrni (inkl. OFL)", "Profile Systemlieferanten (inkl. OFL)", "Türen / Schiebetüren", "Bleche / Verkleidungen (inkl. OFL)", "Glas", "Sonnenschutz", "Geländer", "Koolshade", "Antriebe und Motoren", "Faltwände", "Beschläge", "Gummiprofile", "Isolation", "Folien / Silikon / SIKA", "Zubehör Zusammenbau", "Zubehör Baustelle", "Transport", "Montage"]],
+  ["Produktion", ["Stabbearbeitung", "Blech", "Zusammenbau", "Koolshade", "Extern"]],
+  ["Montage", ["Baustellenlogistik / Verpackung", "Fortschritt", "Kran- und Hebemittel", "Vorabnahme mit Nachunternehmer (AU 2.02.88)", "Abnahme Kunde nach SIA 118 (AU 2.02.90)"]],
+  ["Qualitätsmanagement", ["PQM-Plan (AU 2.02.81 / AU 2.02.91 / AU 2.02.92 / AU 2.02.93 / AU 2.02.94)", "SSG-System (AU 2.03.15 und AU 2.03.54)", "Kleber und Etiketten (AU 2.03.55 / AU 2.03.56 / AU 2.03.57)", "QS-Kontrollen Baustelle (CE-N° / Datenblätter / Doku)", "Mängel"]],
+  ["Externe Besuche", ["Prototyp", "Expediting (Intern/Extern)"]],
+  ["Diverses", ["", ""]]];
+const SITZ_DEF = () => ({
+  vorlagen: [{ name: "Auftragsabwicklung (Aufgaben & Pendenzen)", kap: SITZ_KAP.map(([t, items]) => ({ t, items })) },
+    { name: "Allgemeine Sitzung", kap: [["Traktanden", [""]], ["Pendenzen aus letzter Sitzung", [""]], ["Informationen", [""]], ["Entscheide", [""]], ["Diverses", [""]]].map(([t, items]) => ({ t, items })) },
+    { name: "Kalkulation / Verkauf", kap: [["Unterlagen und Ausschreibung", ["Pläne / LV vollständig", "Fragen an Bauherr / Planer", "Eingabetermin"]], ["Kalkulation", ["Systeme / Produkte", "Ansätze / Konditionen", "Lieferantenanfragen"]], ["Offerte", ["Vorbehalte", "Varianten", "Abgabe"]], ["Diverses", [""]]].map(([t, items]) => ({ t, items })) },
+    { name: "AVOR / Produktion", kap: [["Planung", ["Werkstattpläne", "Stücklisten", "Freigaben"]], ["Material", ["Bestellungen", "Liefertermine"]], ["Produktion", ["Kapazität", "Termine"]], ["Diverses", [""]]].map(([t, items]) => ({ t, items })) },
+    { name: "Montage", kap: [["Baustelle", ["Logistik / Installation", "Kran- und Hebemittel", "Sicherheit"]], ["Fortschritt", ["Termine", "Personal"]], ["Abnahmen", ["Vorabnahme Nachunternehmer", "Abnahme Kunde nach SIA 118", "Mängel"]], ["Diverses", [""]]].map(([t, items]) => ({ t, items })) }],
+  bausteine: [{ k: "pendent", t: "Pendent, Antwort ausstehend." }, { k: "vorabzug", t: "Vorabzüge (genau) für Anfragen Einkauf?" }, { k: "freigabe", t: "Freigabe durch Bauherr / Architekt ausstehend." },
+    { k: "termin", t: "Termin an der nächsten Sitzung festlegen." }, { k: "info", t: "Zur Kenntnisnahme, keine Aktion nötig." }, { k: "erledigt", t: "Erledigt gemäss Besprechung." }] });
+let SV = null;
+async function sitzVorlagen() { if (!SV) { const v = await api("GET", "/api/sitzung-vorlagen"); SV = v && v.vorlagen ? v : SITZ_DEF(); } return SV; }
+async function saveSV() { await api("PUT", "/api/sitzung-vorlagen", SV); }
+const today = () => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
+const dch = v => v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v.slice(8, 10) + "." + v.slice(5, 7) + "." + v.slice(2, 4) : (v || "");
+function sitzNeu(prev, vorl) {
+  const p = PROJ;
+  if (!prev) return { vorlage: vorl.name, titel: "Aufgaben & Pendenzen", projektnummer: p.kalk_nr || "", ort: "Lyss", datum: today(), zeit: "", firma: "Fahrni Fassadensysteme AG", intern: ME.name, extern: "", entschuldigt: "",
+    ende: "", protokoll: ME.name, verteiler: "Projektteam", naechste: "", kap: vorl.kap.map(k => ({ t: k.t, items: k.items.map(x => ({ t: x, n: "", wer: "", wann: "", ok: "", rot: false, std: true })) })) };
+  // Offene Punkte gehen mit, erledigte Standardpunkte werden leer, erledigte eigene Punkte fallen weg.
+  return { ...prev, datum: today(), zeit: "", ende: "", entschuldigt: "",
+    kap: prev.kap.map(k => ({ t: k.t, items: k.items.filter(i => !i.ok || i.std).map(i => i.ok ? { t: i.t, n: "", wer: "", wann: "", ok: "", rot: false, std: true } : { ...i }) })) };
+}
+async function vSitzungen(mid) {
+  const V = shell("sitzungen"), ro = !canEdit(), p = PROJ;
+  const [list] = await Promise.all([api("GET", `/api/projekte/${p.id}/sitzungen`), sitzVorlagen()]);
+  if (!mid && list.length) { location.replace(`#/p/${p.id}/sitzungen/${list[0].id}`); return; }
+  const M = mid ? await api("GET", `/api/projekte/${p.id}/sitzungen/${mid}`) : null;
+  const neu = async (vorl) => { try { const prev = list.length && !vorl ? (await api("GET", `/api/projekte/${p.id}/sitzungen/${list[0].id}`)).data : null; const d = sitzNeu(prev, vorl);
+    const x = await api("POST", `/api/projekte/${p.id}/sitzungen`, { datum: d.datum, data: d }); location.hash = `#/p/${p.id}/sitzungen/${x.id}`; toast(prev ? `Protokoll Nr. ${x.nr} angelegt. Offene Punkte sind übernommen.` : "Protokoll Nr. 1 angelegt."); } catch (e) { fail(e); } };
+  const chips = `<div class="chips">${list.map(x => `<a class="chip" href="#/p/${p.id}/sitzungen/${x.id}" aria-pressed="${M && M.id === x.id}">Nr. ${x.nr} · ${esc(dch(x.datum))}</a>`).join("")}</div>`;
+  if (!M) {
+    V.innerHTML = projHeader() + `<div class="card" style="margin-top:16px"><h3>Sitzungsprotokoll / Aufgaben & Pendenzen</h3><p class="muted" style="margin:8px 0 14px">Noch kein Protokoll. Wähle die Vorlage für deinen Bereich. Kapitel und Punkte kannst du danach frei ändern.</p>
+      ${ro ? "" : `<div class="row"><label class="field"><span class="hint">Vorlage</span><select id="svorl">${SV.vorlagen.map((v, i) => `<option value="${i}">${esc(v.name)}</option>`).join("")}</select></label><button class="btn primary" id="sneu" style="align-self:flex-end">Erstes Protokoll anlegen</button></div>`}</div>`;
+    if (!ro) $("#sneu").onclick = () => neu(SV.vorlagen[+$("#svorl").value]);
+    return;
+  }
+  const d = M.data, dis = ro ? "disabled" : "", isLast = list[0]?.id === M.id;
+  let onlyFilled = sessionStorage.getItem("sitzVoll") === "1";
+  const kuerzel = () => uniq((d.intern + "," + d.extern).split(/[,;\/]+/).map(x => x.trim()));
+  const hf = (k, l, cls = "") => `<div class="field ${cls}"><label for="s-${k}">${l}</label><input id="s-${k}" data-s="${k}" value="${esc(d[k] || "")}" ${dis}${k === "datum" ? ` type="date"` : ""}></div>`;
+  const row = (ki, ii, it) => {
+    const has = it.n || it.wer || it.wann || it.ok || it.rot || !it.std;
+    return `<tr class="sp-row${it.ok ? " ok" : ""}${it.rot ? " rot" : ""}" data-k="${ki}" data-i="${ii}" ${onlyFilled && !has ? "hidden" : ""}><td class="mono">${ki + 1}.${ii + 1}</td>
+      <td><input class="sp-t" data-f="t" value="${esc(it.t)}" placeholder="Punkt" ${dis} aria-label="Beschrieb ${ki + 1}.${ii + 1}"><textarea class="sp-n" data-f="n" rows="${Math.max(1, (it.n || "").split("\n").length)}" placeholder="Notiz …" ${dis} aria-label="Notiz ${ki + 1}.${ii + 1}">${esc(it.n)}</textarea></td>
+      <td><input class="sp-w" data-f="wer" value="${esc(it.wer)}" list="s-kz" ${dis} aria-label="Wer"></td><td><input class="sp-w" data-f="wann" value="${esc(it.wann)}" placeholder="TT.MM. / KW" ${dis} aria-label="Wann"></td>
+      <td class="c"><label class="sp-ok" title="${it.ok ? "Erledigt am " + esc(dch(it.ok)) : "Als erledigt markieren"}"><input type="checkbox" data-f="ok" ${it.ok ? "checked" : ""} ${dis}> <span>${it.ok ? esc(dch(it.ok)) : ""}</span></label></td>
+      <td class="c">${ro ? "" : `<button type="button" class="btn small sp-rot" data-act="rot" aria-pressed="${!!it.rot}" title="Wichtig (rot)">!</button> <button type="button" class="btn small" data-act="del" title="Punkt entfernen" aria-label="Punkt entfernen">×</button>`}</td></tr>`;
+  };
+  const draw = () => {
+    V.innerHTML = projHeader() + `<div class="spread" style="margin-top:14px">${chips}<div class="row">${ro ? "" : `<button class="btn" id="sneu">${list.length ? "Nächstes Protokoll" : "Neues Protokoll"}</button>`}
+      <button class="btn" id="spend">Pendenzenliste drucken / PDF</button><button class="btn primary" id="sprt">Protokoll drucken / PDF</button></div></div>
+     <form class="card" id="sf" style="margin-top:12px" onsubmit="return false"><div class="spread"><h3>Sitzungsprotokoll Nr. ${M.nr} / ${esc(d.titel || "Aufgaben & Pendenzen")}</h3><span class="saved" id="ssaved">${M.updated_by ? "Zuletzt gespeichert von " + esc(M.updated_by) : ""}</span></div>
+      ${isLast ? "" : `<p class="hint" style="color:var(--warn)">Das ist ein älteres Protokoll. Neue Einträge gehören ins neuste.</p>`}
+      <div class="fields sp-head">${hf("titel", "Titel (nach «Sitzungsprotokoll Nr.»)", "wide")}${hf("bereich", "Bereich (z. B. Auftragsabwicklung, AVOR, Montage)", "wide")}${hf("projektnummer", "Projektnummer")}${hf("ort", "Örtlichkeit")}${hf("datum", "Datum")}${hf("zeit", "Zeit")}
+       ${hf("intern", "Teilnehmer intern (Kürzel, mit Komma)", "wide")}${hf("extern", "Teilnehmer extern (Name / Firma)", "wide")}${hf("entschuldigt", "Entschuldigt", "wide")}</div>
+      <datalist id="s-kz">${kuerzel().map(k => `<option value="${esc(k)}">`).join("")}</datalist>
+      <div class="row" style="margin:14px 0 4px"><label class="hint"><input type="checkbox" id="svoll" ${onlyFilled ? "checked" : ""}> Nur Punkte mit Eintrag zeigen</label><span class="hint">Rot = wichtig. Erledigt setzt das heutige Datum. In einer Notiz «/» tippen für Textbausteine.</span></div>
+      <div class="tbl-wrap"><table class="sp-t-tab"><thead><tr><th>Ref.</th><th>Beschrieb / Notiz</th><th>Wer</th><th>Wann</th><th>Erledigt</th><th></th></tr></thead>
+       ${d.kap.map((k, ki) => `<tbody><tr class="sp-kap" data-kap="${ki}"><td>${ki + 1}.</td><td colspan="3"><input class="sp-t sp-kt" data-kt="${ki}" value="${esc(k.t)}" ${dis} aria-label="Kapitel ${ki + 1}"></td><td class="hint">${k.items.filter(i => !i.ok && (i.n || i.wer)).length} offen</td><td class="c">${ro ? "" : `<button type="button" class="btn small" data-add="${ki}">+ Punkt</button>${k.items.length ? "" : ` <button type="button" class="btn small" data-delk="${ki}" aria-label="Kapitel entfernen">×</button>`}`}</td></tr>
+        ${k.items.map((it, ii) => row(ki, ii, it)).join("")}</tbody>`).join("")}</table></div>
+      ${ro ? "" : `<div class="row" style="margin-top:8px"><button type="button" class="btn small" id="skap">+ Kapitel</button><button type="button" class="btn small" id="svsave">Struktur als Vorlage speichern</button><button type="button" class="btn small" id="sbst">Textbausteine verwalten</button></div>`}
+      <div class="fields sp-head" style="margin-top:14px">${hf("ende", "Sitzung Ende")}${hf("protokoll", "Protokollführer")}${hf("verteiler", "Verteiler")}${hf("naechste", "Nächste Sitzung")}</div>
+      ${ro || list.length > 1 && !isLast ? "" : `<div class="row" style="margin-top:14px"><button type="button" class="btn" id="sdel" style="color:var(--bad)">Protokoll löschen</button></div>`}</form>`;
+    $("#sprt").onclick = () => printSitzung(M, d, false);
+    $("#spend").onclick = () => printSitzung(M, d, true);
+    $("#svoll").onchange = e => { onlyFilled = e.target.checked; sessionStorage.setItem("sitzVoll", onlyFilled ? "1" : "0"); draw(); };
+    if (ro) return;
+    $("#sneu").onclick = async () => { await save(); neu(); };
+    if ($("#sdel")) $("#sdel").onclick = () => confirmDlg(`Protokoll Nr. ${M.nr} löschen?`, "Löschen", async () => { try { await api("DELETE", `/api/projekte/${p.id}/sitzungen/${M.id}`); location.hash = `#/p/${p.id}/sitzungen`; } catch (e) { fail(e); } });
+    const f = $("#sf");
+    f.oninput = e => {
+      const t = e.target;
+      if (t.dataset.s) d[t.dataset.s] = t.value;
+      if (t.dataset.kt != null) d.kap[+t.dataset.kt].t = t.value;
+      if (t.tagName === "TEXTAREA") slashMenu(t);
+      const r = t.closest(".sp-row");
+      if (r && t.dataset.f && t.dataset.f !== "ok") { d.kap[+r.dataset.k].items[+r.dataset.i][t.dataset.f] = t.value; if (t.tagName === "TEXTAREA") t.rows = Math.max(1, t.value.split("\n").length); }
+      dirtySave();
+    };
+    f.onchange = e => {
+      const t = e.target, r = t.closest(".sp-row");
+      if (r && t.dataset.f === "ok") { const it = d.kap[+r.dataset.k].items[+r.dataset.i]; it.ok = t.checked ? today() : ""; r.classList.toggle("ok", !!it.ok); t.nextElementSibling.textContent = dch(it.ok); dirtySave(); }
+      if (t.dataset.s === "intern" || t.dataset.s === "extern") $("#s-kz").innerHTML = kuerzel().map(k => `<option value="${esc(k)}">`).join("");
+    };
+    f.onclick = e => {
+      const b = e.target.closest("button"); if (!b) return;
+      if (b.id === "skap") { d.kap.push({ t: "Neues Kapitel", items: [{ t: "", n: "", wer: "", wann: "", ok: "", rot: false, std: false }] }); dirtySave(); draw(); return; }
+      if (b.dataset.delk != null) { d.kap.splice(+b.dataset.delk, 1); dirtySave(); draw(); return; }
+      if (b.id === "svsave") return saveAsVorlage(d);
+      if (b.id === "sbst") return editBausteine();
+      if (b.dataset.add != null) { const k = d.kap[+b.dataset.add]; k.items.push({ t: "", n: "", wer: "", wann: "", ok: "", rot: false, std: false }); dirtySave(); draw(); const rows = V.querySelectorAll(`.sp-row[data-k="${b.dataset.add}"] .sp-t`); rows[rows.length - 1]?.focus(); return; }
+      const r = b.closest(".sp-row"); if (!r) return;
+      const k = d.kap[+r.dataset.k], it = k.items[+r.dataset.i];
+      if (b.dataset.act === "rot") { it.rot = !it.rot; r.classList.toggle("rot", it.rot); b.setAttribute("aria-pressed", it.rot); dirtySave(); }
+      if (b.dataset.act === "del") { const go = () => { k.items.splice(+r.dataset.i, 1); dirtySave(); draw(); }; it.n || it.wer ? confirmDlg(`Punkt ${+r.dataset.k + 1}.${+r.dataset.i + 1} «${it.t}» mit Notiz entfernen?`, "Entfernen", go) : go(); }
+    };
+  };
+  let timer, busy = null;
+  const dirtySave = () => { $("#ssaved").textContent = "Ungespeicherte Änderungen …"; clearTimeout(timer); timer = setTimeout(save, 700); };
+  async function save() {
+    clearTimeout(timer); if (busy) await busy;
+    busy = (async () => {
+      try { const x = await api("PUT", `/api/projekte/${p.id}/sitzungen/${M.id}`, { version: M.version, datum: d.datum, data: d }); M.version = x.version; if ($("#ssaved")) $("#ssaved").textContent = "Gespeichert"; }
+      catch (e) { if (e.status === 409) { toast("Jemand anderes hat das Protokoll inzwischen geändert. Die aktuelle Version wird geladen."); vSitzungen(M.id); } else fail(e); }
+    })();
+    await busy; busy = null;
+  }
+  window.addEventListener("hashchange", () => { if (timer) save(); }, { once: true });
+  draw();
+}
+// Textbausteine wie in Notion: «/» in einer Notiz öffnet die Liste, Tippen filtert, Enter oder Klick fügt ein.
+function slashMenu(ta) {
+  const m = ta.value.slice(0, ta.selectionStart).match(/(^|\s)\/([\wäöüÄÖÜ-]*)$/);
+  let menu = $("#slash");
+  if (!m || !SV) { if (menu) menu.remove(); return; }
+  const q = m[2].toLowerCase(), hits = SV.bausteine.filter(b => b.k.toLowerCase().includes(q) || b.t.toLowerCase().includes(q)).slice(0, 8);
+  if (!hits.length) { if (menu) menu.remove(); return; }
+  if (!menu) { menu = document.createElement("div"); menu.id = "slash"; menu.setAttribute("role", "listbox"); document.body.appendChild(menu); }
+  const r = ta.getBoundingClientRect();
+  menu.style.left = r.left + "px"; menu.style.top = (r.bottom + 4) + "px";
+  let sel = 0;
+  const paint = () => menu.innerHTML = hits.map((b, i) => `<div role="option" aria-selected="${i === sel}" data-i="${i}"><b>/${esc(b.k)}</b> ${esc(b.t)}</div>`).join("");
+  paint();
+  const put = b => { const pos = ta.selectionStart, start = pos - m[2].length - 1; ta.value = ta.value.slice(0, start) + b.t + ta.value.slice(pos); ta.selectionStart = ta.selectionEnd = start + b.t.length; menu.remove(); ta.onkeydown = null; ta.dispatchEvent(new Event("input", { bubbles: true })); ta.focus(); };
+  menu.onmousedown = e => { const o = e.target.closest("[data-i]"); if (o) { e.preventDefault(); put(hits[+o.dataset.i]); } };
+  ta.onkeydown = e => {
+    if (!document.body.contains(menu)) { ta.onkeydown = null; return; }
+    if (e.key === "ArrowDown") { sel = (sel + 1) % hits.length; paint(); e.preventDefault(); }
+    else if (e.key === "ArrowUp") { sel = (sel + hits.length - 1) % hits.length; paint(); e.preventDefault(); }
+    else if (e.key === "Enter" || e.key === "Tab") { put(hits[sel]); e.preventDefault(); }
+    else if (e.key === "Escape") { menu.remove(); ta.onkeydown = null; }
+  };
+  ta.onblur = () => setTimeout(() => menu.remove(), 150);
+}
+function saveAsVorlage(d) {
+  const dl = $("#dlg");
+  dl.innerHTML = `<form method="dialog" style="display:flex;flex-direction:column;gap:12px;min-width:min(420px,80vw)"><h3>Struktur als Vorlage speichern</h3>
+    <p class="hint">Gespeichert werden Kapitel und Punkte, ohne Notizen. Die Vorlage steht danach in allen Projekten zur Auswahl.</p>
+    <div class="field"><label for="vn">Name der Vorlage</label><input id="vn" value="${esc(d.bereich || d.vorlage || "")}" required></div>
+    <div class="row"><button class="btn primary" value="ok">Speichern</button><button class="btn" value="no" formnovalidate>Abbrechen</button></div></form>`;
+  dl.onclose = async () => { if (dl.returnValue !== "ok") return; const name = $("#vn").value.trim(); if (!name) return;
+    const v = { name, kap: d.kap.map(k => ({ t: k.t, items: k.items.map(i => i.t) })) };
+    const i = SV.vorlagen.findIndex(x => x.name === name); if (i >= 0) SV.vorlagen[i] = v; else SV.vorlagen.push(v);
+    try { await saveSV(); toast(`Vorlage «${name}» gespeichert.`); } catch (e) { fail(e); } };
+  dl.showModal();
+}
+function editBausteine() {
+  const dl = $("#dlg");
+  dl.innerHTML = `<form method="dialog" style="display:flex;flex-direction:column;gap:12px;min-width:min(620px,86vw)"><h3>Textbausteine und Vorlagen</h3>
+    <p class="hint">Eine Zeile pro Baustein: Kürzel, Doppelpunkt, Text. In einer Notiz «/Kürzel» tippen und mit Enter einfügen. Gilt für alle Benutzer.</p>
+    <textarea id="bst" rows="12" style="font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px">${esc(SV.bausteine.map(b => b.k + ": " + b.t).join("\n"))}</textarea>
+    <div class="field"><label>Vorlagen (Häkchen entfernen = löschen)</label>${SV.vorlagen.map((v, i) => `<label><input type="checkbox" data-v="${i}" checked> ${esc(v.name)} <span class="hint">${v.kap.length} Kapitel</span></label>`).join("")}</div>
+    <div class="row"><button class="btn primary" value="ok">Speichern</button><button class="btn" value="no">Abbrechen</button></div></form>`;
+  dl.onclose = async () => { if (dl.returnValue !== "ok") return;
+    SV.bausteine = $("#bst").value.split("\n").map(l => { const i = l.indexOf(":"); return i > 0 ? { k: l.slice(0, i).trim().replace(/\s+/g, "-"), t: l.slice(i + 1).trim() } : null; }).filter(b => b && b.k && b.t);
+    const keep = [...dl.querySelectorAll("[data-v]")].filter(c => c.checked).map(c => SV.vorlagen[+c.dataset.v]);
+    if (keep.length) SV.vorlagen = keep;
+    try { await saveSV(); toast("Textbausteine und Vorlagen gespeichert."); } catch (e) { fail(e); } };
+  dl.showModal();
+}
+
+function printSitzung(M, d, pend) {
+  const p = PROJ, line = v => esc(v || "").replace(/\n/g, "<br>");
+  const open = it => !it.ok && (it.n || it.wer || it.wann || it.rot || !it.std);
+  let body = "";
+  d.kap.forEach((k, ki) => {
+    const items = k.items.map((it, ii) => ({ it, ref: `${ki + 1}.${ii + 1}` })).filter(x => !pend || open(x.it));
+    if (pend && !items.length) return;
+    body += `<tr class="sp-pk"><td>${ki + 1}.</td><td>${esc(k.t)}</td><td></td><td></td><td></td></tr>`;
+    body += items.map(({ it, ref }) => `<tr${it.ok ? ` class="sp-pok"` : ""}><td class="c">${ref}</td><td>${esc(it.t)}${it.n ? `<div class="${it.rot ? "sp-pr" : "sp-pb"}">${line(it.n)}</div>` : it.rot ? `<div class="sp-pr">wichtig</div>` : ""}</td><td>${esc(it.wer)}</td><td>${esc(it.wann)}</td><td class="c">${it.ok ? "✓ " + esc(dch(it.ok)) : ""}</td></tr>`).join("");
+    if (!pend) body += `<tr class="sp-gap"><td></td><td></td><td></td><td></td><td></td></tr>`;
+  });
+  const title = `Sitzungsprotokoll Nr. ${M.nr} / ${pend ? "Pendenzenliste" : (d.titel || "Aufgaben & Pendenzen")}`;
+  const html = `<div class="sp">
+   <table class="sp-title"><tr><td>${esc(title)}</td><td class="sp-logo"><img src="logo.png" alt="FAHRNI façade systems"></td></tr></table>
+   <table class="sp-kopf"><colgroup><col style="width:24mm"><col style="width:38%"><col style="width:28%"><col></colgroup><tr><th>Projektname:</th><td>${esc(p.name)}</td><th>Projektnummer:</th><td>${esc(d.projektnummer)}</td></tr>
+    ${d.bereich ? `<tr><th>Bereich:</th><td colspan="3">${esc(d.bereich)}</td></tr>` : ""}<tr><th>Örtlichkeit:</th><td>${esc(d.ort)}</td><th>Datum/Zeit:</th><td class="sp-blue">${esc(dch(d.datum))}${d.zeit ? " / " + esc(d.zeit) : ""}</td></tr>
+    <tr><th rowspan="2">Teilnehmer:</th><td><b>Intern</b><br><b>${esc(d.firma)}</b></td><td><b>Extern</b><br><b>Name / Firmenname</b></td><td><b>Entschuldigt</b><br><b>Name / Firmenname</b></td></tr>
+    <tr><td>${line(d.intern)}</td><td>${line(d.extern)}</td><td>${line(d.entschuldigt)}</td></tr></table>
+   <table class="sp-items"><thead><tr><th>Ref.</th><th>Beschrieb</th><th>Wer</th><th>Wann</th><th>Erledigt</th></tr></thead><tbody>${body || `<tr><td></td><td>Keine offenen Punkte.</td><td></td><td></td><td></td></tr>`}</tbody></table>
+   <table class="sp-fuss"><tr><th>Sitzung Ende / Protokollführer:</th><td>${esc([d.ende, d.protokoll].filter(Boolean).join(" / "))}</td></tr><tr><th>Verteiler:</th><td>${esc(d.verteiler)}</td></tr><tr><th>Nächste Sitzung:</th><td>${esc(d.naechste)}</td></tr></table>
+   <p class="sp-copy">© Copyright by Fahrni Fassadensysteme AG · ${esc(p.name)} · ${esc(title)}</p></div>`;
+  const el = $("#print"); el.innerHTML = html;
+  const old = document.title; document.title = [title.replace(" / ", " "), p.name].join(" ");
+  const done = () => { document.title = old; el.innerHTML = ""; window.removeEventListener("afterprint", done); };
+  window.addEventListener("afterprint", done);
+  const img = el.querySelector("img");
+  if (img && !img.complete) img.onload = img.onerror = () => window.print(); else window.print();
+}
+
 /* ---------- Offerte ---------- */
 // Brief und Zusammenstellung wie die bisherigen Fahrni-Offerten. Interne Zahlen kommen nicht hinein.
 const OFF_FIELDS = [["sachbearbeiter", "Es schreibt Ihnen", 0], ["bereich", "Geschäftsbereich", 0], ["kontakt", "Kontakt (E-Mail, Telefon)", 2], ["ort", "Ort vor dem Datum", 0],
@@ -1001,6 +1200,7 @@ async function route() {
       if (v === "detailbudget") return vDetail(h[3]);
       if (v === "cockpit") return await vCockpit();
       if (v === "offerte") return await vOfferte();
+      if (v === "sitzungen") return await vSitzungen(h[3]);
       if (v === "ansaetze") return vAnsaetze();
       if (v === "kopfdaten") return await vKopfdaten();
       if (v === "protokoll") return await vProtokoll();

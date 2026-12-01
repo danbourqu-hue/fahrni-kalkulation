@@ -54,6 +54,11 @@ CREATE TABLE IF NOT EXISTS offers(
   id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   nr INTEGER NOT NULL, created_at TEXT NOT NULL, created_by INTEGER, netto REAL NOT NULL, inkl REAL NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS offers_project ON offers(project_id, nr);
+CREATE TABLE IF NOT EXISTS meetings(
+  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  nr INTEGER NOT NULL, datum TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by INTEGER, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS meetings_project ON meetings(project_id, nr);
 CREATE TABLE IF NOT EXISTS config(
   key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by INTEGER);
 `
@@ -943,4 +948,107 @@ func (s *Store) Offer(id int64) (Offer, error) {
 	}
 	o.Data = json.RawMessage(data)
 	return o, err
+}
+
+/* ---------- Sitzungsprotokolle ---------- */
+
+// Meeting ist ein Sitzungsprotokoll (Aufgaben und Pendenzen). Den Inhalt (Kopf, Kapitel,
+// Punkte) baut die Oberfläche; der Server speichert ihn als JSON.
+type Meeting struct {
+	ID        int64           `json:"id"`
+	ProjectID int64           `json:"project_id"`
+	Nr        int             `json:"nr"`
+	Datum     string          `json:"datum"`
+	Version   int64           `json:"version"`
+	CreatedAt string          `json:"created_at"`
+	UpdatedAt string          `json:"updated_at"`
+	UpdatedBy string          `json:"updated_by"`
+	Data      json.RawMessage `json:"data,omitempty"`
+}
+
+const meetCols = `m.id,m.project_id,m.nr,m.datum,m.version,m.created_at,m.updated_at,COALESCE(u.name,'')`
+
+func (s *Store) Meetings(projectID int64) ([]Meeting, error) {
+	rows, err := s.db.Query(`SELECT `+meetCols+` FROM meetings m LEFT JOIN users u ON u.id=m.updated_by
+		WHERE m.project_id=? ORDER BY m.nr DESC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Meeting{}
+	for rows.Next() {
+		var m Meeting
+		if err := rows.Scan(&m.ID, &m.ProjectID, &m.Nr, &m.Datum, &m.Version, &m.CreatedAt, &m.UpdatedAt, &m.UpdatedBy); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) Meeting(id int64) (Meeting, error) {
+	var m Meeting
+	var data string
+	err := s.db.QueryRow(`SELECT `+meetCols+`,m.data FROM meetings m LEFT JOIN users u ON u.id=m.updated_by WHERE m.id=?`, id).
+		Scan(&m.ID, &m.ProjectID, &m.Nr, &m.Datum, &m.Version, &m.CreatedAt, &m.UpdatedAt, &m.UpdatedBy, &data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return m, ErrNotFound
+	}
+	m.Data = json.RawMessage(data)
+	return m, err
+}
+
+// CreateMeeting legt das nächste Protokoll an (Nummer fortlaufend pro Projekt).
+func (s *Store) CreateMeeting(projectID int64, datum string, data []byte, by User) (Meeting, error) {
+	t := now()
+	var nr int
+	s.db.QueryRow("SELECT COALESCE(MAX(nr),0)+1 FROM meetings WHERE project_id=?", projectID).Scan(&nr)
+	res, err := s.db.Exec(`INSERT INTO meetings(project_id,nr,datum,created_at,updated_at,updated_by,data) VALUES(?,?,?,?,?,?,?)`,
+		projectID, nr, datum, t, t, by.ID, string(data))
+	if err != nil {
+		return Meeting{}, err
+	}
+	id, _ := res.LastInsertId()
+	s.Audit(by.ID, projectID, "sitzung", id, "Protokoll angelegt", fmt.Sprintf("Nr. %d", nr))
+	return s.Meeting(id)
+}
+
+// UpdateMeeting speichert, wenn niemand anders inzwischen gespeichert hat (sonst ErrConflict).
+func (s *Store) UpdateMeeting(id, version int64, datum string, data []byte, by User) (Meeting, error) {
+	res, err := s.db.Exec(`UPDATE meetings SET datum=?,data=?,version=version+1,updated_at=?,updated_by=? WHERE id=? AND version=?`,
+		datum, string(data), now(), by.ID, id, version)
+	if err != nil {
+		return Meeting{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Meeting{}, ErrConflict
+	}
+	return s.Meeting(id)
+}
+
+func (s *Store) DeleteMeeting(m Meeting, by User) error {
+	if _, err := s.db.Exec("DELETE FROM meetings WHERE id=?", m.ID); err != nil {
+		return err
+	}
+	s.Audit(by.ID, m.ProjectID, "sitzung", m.ID, "Protokoll gelöscht", fmt.Sprintf("Nr. %d", m.Nr))
+	return nil
+}
+
+// ConfigJSON liest einen Konfigurationswert (leer, wenn noch nichts gespeichert ist).
+func (s *Store) ConfigJSON(key string) (json.RawMessage, error) {
+	var v string
+	err := s.db.QueryRow("SELECT value FROM config WHERE key=?", key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return json.RawMessage(v), err
+}
+
+func (s *Store) SetConfigJSON(key string, v []byte, by User) error {
+	_, err := s.db.Exec(`INSERT INTO config(key,value,updated_at,updated_by) VALUES(?,?,?,?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at,updated_by=excluded.updated_by`, key, string(v), now(), by.ID)
+	if err == nil {
+		s.Audit(by.ID, 0, "config", 0, "geändert", key)
+	}
+	return err
 }
