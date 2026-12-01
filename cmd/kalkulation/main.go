@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,13 +22,14 @@ import (
 	"fahrni/kalkulation/web"
 )
 
-var version = "0.1.0-pilot"
+var version = "0.2.0-pilot"
 
 type config struct {
 	Port    int
 	Daten   string
 	TLSCert string
 	TLSKey  string
+	Browser bool // beim Start per Doppelklick den Browser öffnen
 }
 
 func parseFlags(args []string) (config, error) {
@@ -38,7 +40,9 @@ func parseFlags(args []string) (config, error) {
 	fs.StringVar(&c.Daten, "daten", filepath.Join(filepath.Dir(exe), "daten"), "Ordner für Datenbank, Sicherungen und Protokoll")
 	fs.StringVar(&c.TLSCert, "zertifikat", "", "optional: HTTPS-Zertifikat (PEM)")
 	fs.StringVar(&c.TLSKey, "schluessel", "", "optional: HTTPS-Schlüssel (PEM)")
+	noBrowser := fs.Bool("ohne-browser", false, "beim Start keinen Browser öffnen")
 	err := fs.Parse(args)
+	c.Browser = !*noBrowser
 	return c, err
 }
 
@@ -55,6 +59,7 @@ Optionen:
   -port 8080            Port im Firmennetz
   -daten <Ordner>       Datenordner (Standard: «daten» neben der .exe)
   -zertifikat <datei>   HTTPS-Zertifikat, zusammen mit -schluessel
+  -ohne-browser         beim Start keinen Browser öffnen
 `)
 }
 
@@ -75,8 +80,14 @@ func main() {
 			runService(c)
 			return
 		}
+		// Start per Doppelklick: Konsolenfenster bleibt offen, solange das Programm läuft.
 		if err := run(context.Background(), c); err != nil {
-			log.Fatal(err)
+			fmt.Fprintln(os.Stderr, "\nFehler:", err)
+			if strings.Contains(err.Error(), "bind") || strings.Contains(err.Error(), "address already in use") || strings.Contains(err.Error(), "Only one usage") {
+				fmt.Fprintf(os.Stderr, "Port %d ist schon belegt. Läuft die Kalkulation bereits (z. B. als Dienst oder in einem anderen Fenster)?\nDann einfach im Browser http://localhost:%d öffnen.\n", c.Port, c.Port)
+			}
+			waitEnter()
+			os.Exit(1)
 		}
 	case "installieren":
 		fatal(installService(args))
@@ -155,6 +166,9 @@ func firstRun(st *store.Store, dir string) error {
 		return err
 	}
 	log.Printf("Erster Start: Benutzer «admin» angelegt, Passwort steht in %s", f)
+	if !isService() {
+		fmt.Printf("\n  ERSTE ANMELDUNG\n  Benutzer: admin\n  Passwort: %s\n  (muss bei der ersten Anmeldung geändert werden)\n\n", pw)
+	}
 	return nil
 }
 
@@ -223,10 +237,21 @@ func run(ctx context.Context, c config) error {
 		scheme = "https"
 	}
 	log.Printf("Fahrni Kalkulation %s läuft: %s://%s:%d (Daten: %s)", version, scheme, hostname(), c.Port, c.Daten)
+	ln, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		return err
+	}
+	if !isService() {
+		local := fmt.Sprintf("%s://localhost:%d", scheme, c.Port)
+		fmt.Printf("\n  Fahrni Kalkulation läuft.\n  Auf diesem Computer:   %s\n  Im Firmennetz:         %s://%s:%d\n  Beenden: dieses Fenster schliessen.\n\n", local, scheme, hostname(), c.Port)
+		if c.Browser {
+			openBrowser(local)
+		}
+	}
 	if secure {
-		err = srv.ListenAndServeTLS(c.TLSCert, c.TLSKey)
+		err = srv.ServeTLS(ln, c.TLSCert, c.TLSKey)
 	} else {
-		err = srv.ListenAndServe()
+		err = srv.Serve(ln)
 	}
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
@@ -241,4 +266,11 @@ func (m multiWriter) Write(p []byte) (int, error) {
 		w.Write(p)
 	}
 	return len(p), nil
+}
+
+// waitEnter hält das Konsolenfenster nach einem Fehler offen, damit die Meldung lesbar bleibt.
+func waitEnter() {
+	fmt.Fprint(os.Stderr, "\nZum Schliessen Enter drücken …")
+	var b [1]byte
+	os.Stdin.Read(b[:])
 }

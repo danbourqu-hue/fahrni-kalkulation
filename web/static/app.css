@@ -3,7 +3,7 @@
 :root{
   --bg:#eef1f3; --surface:#ffffff; --surface2:#e4e9ec; --fg:#182126; --muted:#5a6870; --line:#d0d8dd;
   --accent:#0d5f7a; --accent-soft:#d7e9ef; --accent-ink:#ffffff;
-  --good:#2b7a4b; --good-soft:#dcefe3; --warn:#a9581c; --warn-soft:#f6e6d8; --bad:#b0281f; --bad-soft:#f7dcda;
+  --good:#2b7a4b; --good-soft:#dcefe3; --warn:#a9581c; --warn-soft:#f6e6d8; --bad:#b0281f; --bad-soft:#f7dcda; --ovr:#7a5600; --ovr-soft:#fff0bf; --ovr-line:#e0a800;
   --f-display:"Segoe UI Semibold","Segoe UI",system-ui,-apple-system,sans-serif;
   --f-body:"Segoe UI",system-ui,-apple-system,sans-serif;
   --f-mono:"Cascadia Mono",Consolas,ui-monospace,Menlo,monospace;
@@ -12,11 +12,11 @@
 @media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
   --bg:#11171a; --surface:#192125; --surface2:#222c31; --fg:#e4eaed; --muted:#93a2aa; --line:#2e3a41;
   --accent:#5db3cf; --accent-soft:#18363f; --accent-ink:#071318;
-  --good:#6cc48f; --good-soft:#163323; --warn:#e5a06a; --warn-soft:#3a2817; --bad:#f07d73; --bad-soft:#3d1c19; color-scheme:dark}}
+  --good:#6cc48f; --good-soft:#163323; --warn:#e5a06a; --warn-soft:#3a2817; --bad:#f07d73; --bad-soft:#3d1c19; --ovr:#f5cd55; --ovr-soft:#3a3012; --ovr-line:#c99a1a; color-scheme:dark}}
 :root[data-theme="dark"]{
   --bg:#11171a; --surface:#192125; --surface2:#222c31; --fg:#e4eaed; --muted:#93a2aa; --line:#2e3a41;
   --accent:#5db3cf; --accent-soft:#18363f; --accent-ink:#071318;
-  --good:#6cc48f; --good-soft:#163323; --warn:#e5a06a; --warn-soft:#3a2817; --bad:#f07d73; --bad-soft:#3d1c19; color-scheme:dark}
+  --good:#6cc48f; --good-soft:#163323; --warn:#e5a06a; --warn-soft:#3a2817; --bad:#f07d73; --bad-soft:#3d1c19; --ovr:#f5cd55; --ovr-soft:#3a3012; --ovr-line:#c99a1a; color-scheme:dark}
 *{box-sizing:border-box}
 body{background:var(--bg);color:var(--fg);font-family:var(--f-body);font-size:14px;line-height:1.45}
 h1,h2,h3{font-family:var(--f-display);font-weight:600;letter-spacing:.01em;text-wrap:balance;margin:0}
@@ -113,7 +113,7 @@ tfoot td{font-weight:600;background:var(--surface2)}
 .ro{padding:8px 10px;border-radius:8px;background:var(--surface2);font-family:var(--f-mono);text-align:right}
 .wf{display:flex;flex-direction:column}
 .wf .l{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px dashed var(--line);font-size:.88rem}
-.wf .l span:last-child{font-family:var(--f-mono);white-space:nowrap}
+.wf .l > span:last-child{font-family:var(--f-mono);white-space:nowrap}
 .wf .l.sub{font-weight:600;border-bottom:1px solid var(--line)}
 .wf .l.ind{padding-left:12px;color:var(--muted);font-size:.82rem}
 .wf .ep{display:flex;justify-content:space-between;align-items:baseline;padding-top:12px}
@@ -172,3 +172,17 @@ input:disabled,select:disabled{opacity:.75}
 a.btn{color:inherit;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
 .poslist a.btn{flex:none;flex-direction:column;align-items:flex-start;gap:0;font-size:.78rem}
 .side .foot a{color:var(--accent)}
+
+/* Handeingaben: von Hand eingetippte Zahl statt berechneter */
+.ovr,input.ovr{background:var(--ovr-soft)!important;color:var(--ovr);border-color:var(--ovr-line)!important;font-weight:600}
+td.ovr,span.ovr{border-radius:4px;padding:1px 6px}
+.pill.ovr{background:var(--ovr-soft);color:var(--ovr);border:1px solid var(--ovr-line)}
+.ovrcell{display:flex;gap:4px;align-items:center;justify-content:flex-end}
+.ovrcell input{min-width:80px;text-align:right}
+.ovrbtn{border:0;background:none;color:var(--muted);cursor:pointer;padding:2px 4px;font-size:.9rem;line-height:1;border-radius:4px}
+.ovrbtn:hover{color:var(--fg);background:var(--accent-soft)}
+.wf .l.ovr{background:var(--ovr-soft);color:var(--ovr);margin:0 -6px;padding-left:6px;padding-right:6px;border-radius:4px}
+.wf .l .calcd,.calcd{font-size:.75rem;color:var(--muted);font-weight:400}
+.wf .l.ovr .calcd{color:var(--ovr)}
+.legend-ovr{display:inline-flex;align-items:center;gap:6px;font-size:.8rem;color:var(--muted)}
+.legend-ovr i{width:14px;height:14px;border-radius:3px;background:var(--ovr-soft);border:1px solid var(--ovr-line)}

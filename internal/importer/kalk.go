@@ -4,7 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"fahrni/kalkulation/internal/calc"
@@ -49,6 +50,7 @@ func ParseKalkulation(r io.Reader) (KalkResult, error) {
 		return KalkResult{}, errors.New("Blätter «Devi» und «Kalkulation» nicht gefunden: ist das eine Fahrni-Kalkulation?")
 	}
 	res := KalkResult{Settings: readSettings(f)}
+	res.Settings.Zuschlaege, res.Settings.Pauschalabzug, res.Settings.PauschalNote = budgetOverrides(f)
 	if kopf, err := readSheet(f, "Kopfdaten"); err == nil {
 		res.Projekt = kopf.s(21, col("C"))
 		res.KalkNr = kopf.s(11, col("E"))
@@ -71,14 +73,8 @@ func ParseKalkulation(r io.Reader) (KalkResult, error) {
 			p.EPRef = &ep
 		}
 		p.Lines, p.Labor = readBlock(kal, 49+35*(int(idx)-1))
-		// Positionen mit fix eingetragenem Preis (ohne Zuschläge) erkennen
-		if p.EPRef != nil {
-			got := calc.Calc(p.Calc(), res.Settings).EP
-			if math.Abs(got-*p.EPRef) > 1 {
-				v := *p.EPRef
-				p.Pauschal = &v
-			}
-		}
+		markBlockOverrides(f, &p, 50+35*(int(idx)-1))
+		markDeviOverrides(f, devi, r, &p)
 		res.Positions = append(res.Positions, p)
 	}
 	if len(res.Positions) == 0 {
@@ -230,9 +226,146 @@ func Merge(existing []store.Position, kalk []store.Position) (updated []store.Po
 		}
 		used[found] = true
 		e := existing[found]
-		e.Lines, e.Labor, e.TB, e.Pauschal, e.EPRef = k.Lines, k.Labor, k.TB, k.Pauschal, k.EPRef
+		e.Lines, e.Labor, e.TB, e.Ovr, e.EPRef = k.Lines, k.Labor, k.TB, k.Ovr, k.EPRef
 		e.Stk = k.Stk // Menge aus der Excel-Kalkulation gilt (z. B. Stück statt Laufmeter)
 		updated = append(updated, e)
 	}
 	return
+}
+
+func formula(f *excelize.File, sheet, cell string) string {
+	v, _ := f.GetCellFormula(sheet, cell)
+	return strings.TrimSpace(v)
+}
+
+func ovrNote(cell, what string) *calc.Override {
+	return &calc.Override{Note: "aus Excel: " + what + " in " + cell}
+}
+
+// markDeviOverrides erkennt im Blatt «Devi» Zellen, in denen statt der Formel eine Zahl steht oder die Formel gelöscht wurde.
+func markDeviOverrides(f *excelize.File, devi grid, r int, p *store.Position) {
+	if p.Ovr == nil {
+		p.Ovr = map[string]*calc.Override{}
+	}
+	row := r + 1
+	check := func(col, key, label string) {
+		cell := fmt.Sprintf("%s%d", col, row)
+		if formula(f, "Devi", cell) != "" {
+			return
+		}
+		v, has := devi.f(r, colIdx(col))
+		o := ovrNote("Devi!"+cell, label+" von Hand eingetragen")
+		if !has {
+			o.Note = "aus Excel: Formel in Devi!" + cell + " gelöscht (" + label + " = 0)"
+		}
+		o.V = v
+		p.Ovr[key] = o
+	}
+	check("AO", calc.OvrTransport, "Transport/Kran")
+	tbCol := map[int]string{1: "AP", 2: "AQ", 3: "AR"}[p.TB]
+	if tbCol == "" {
+		tbCol = "AP"
+	}
+	check(tbCol, calc.OvrTB, "TB/AVOR")
+	check("AT", calc.OvrDB, "Deckungsbeitrag")
+	for _, c := range []string{"AU", "M"} { // EP direkt eingetippt
+		cell := fmt.Sprintf("%s%d", c, row)
+		if formula(f, "Devi", cell) == "" {
+			if v, ok := devi.f(r, colIdx(c)); ok {
+				o := ovrNote("Devi!"+cell, "EP von Hand eingetragen")
+				o.V = v
+				p.Ovr[calc.OvrEP] = o
+				break
+			}
+		}
+	}
+}
+
+func colIdx(c string) int { return col(c) }
+
+// markBlockOverrides erkennt im Kalkulationsblock Totale und Stunden, die von Hand statt per Formel eingetragen sind.
+func markBlockOverrides(f *excelize.File, p *store.Position, start int) {
+	cellAt := func(c string, r int) string { return fmt.Sprintf("%s%d", c, start+r-50) }
+	num := func(cell string) (float64, bool) {
+		v, err := f.GetCellValue("Kalkulation", cell, excelize.Options{RawCellValue: true})
+		if err != nil || strings.TrimSpace(v) == "" {
+			return 0, false
+		}
+		return grid{{v}}.f(0, 0)
+	}
+	for _, mg := range matGroups {
+		for r := mg.from; r <= mg.to; r++ {
+			cell := cellAt("H", r)
+			v, has := num(cell)
+			if !has || v == 0 {
+				continue
+			}
+			if formula(f, "Kalkulation", cell) == "" {
+				o := ovrNote("Kalkulation!"+cell, "Total von Hand eingetragen")
+				o.V = v
+				for i := range p.Lines {
+					if p.Lines[i].Gruppe == mg.g && p.Lines[i].Ovr == nil {
+						p.Lines[i].Ovr = o
+						break
+					}
+				}
+			}
+		}
+	}
+	for r := 73; r <= 82; r++ {
+		cell := cellAt("P", r)
+		if formula(f, "Kalkulation", cell) != "" {
+			continue
+		}
+		v, has := num(cell)
+		if !has {
+			continue
+		}
+		o := ovrNote("Kalkulation!"+cell, "Stunden von Hand eingetragen")
+		o.V = v
+		found := false
+		for i := range p.Labor {
+			if p.Labor[i].Bereich == laborRows[r] && p.Labor[i].Ovr == nil {
+				p.Labor[i].Ovr, found = o, true
+				break
+			}
+		}
+		if !found && v != 0 {
+			p.Labor = append(p.Labor, calc.Labor{Bereich: laborRows[r], Text: "aus Excel", Ovr: o})
+		}
+	}
+}
+
+var reTrailing = regexp.MustCompile(`^=?(.*[A-Za-z0-9_)\]])\s*([+-])\s*(\d+(?:\.\d+)?)\s*$`)
+
+// budgetOverrides findet im Blatt «Budget» Zahlen, die in Formeln dazugerechnet oder abgezogen werden
+// (z. B. =Total_Material_4+28300 oder =G20-G21-300).
+func budgetOverrides(f *excelize.File) ([]calc.Zuschlag, float64, string) {
+	b, err := readSheet(f, "Budget")
+	if err != nil {
+		return nil, 0, ""
+	}
+	var zs []calc.Zuschlag
+	var abzug float64
+	var note string
+	for r := 20; r <= 51; r++ {
+		cell := fmt.Sprintf("G%d", r+1)
+		m := reTrailing.FindStringSubmatch(formula(f, "Budget", cell))
+		if m == nil || strings.Contains(strings.ToUpper(m[1]), "ROUND") {
+			continue
+		}
+		v, _ := strconv.ParseFloat(m[3], 64)
+		if m[2] == "-" {
+			v = -v
+		}
+		label := strings.TrimSpace(strings.TrimPrefix(b.s(r, col("A")), "./."))
+		if r+1 == 22 { // Netto exkl. MWST
+			abzug = -v
+			note = "aus Excel: in Formel Budget!" + cell + " fest abgezogen"
+			continue
+		}
+		bem := strings.TrimSpace(b.s(r, col("D")) + " " + b.s(r, col("E")))
+		zs = append(zs, calc.Zuschlag{Text: label, CHF: v, Note: strings.TrimSpace("aus Excel: in Formel Budget!" + cell + " dazugerechnet. " + bem)})
+	}
+	return zs, abzug, note
 }

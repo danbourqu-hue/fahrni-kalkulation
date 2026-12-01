@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -62,10 +63,60 @@ func Open(dir string) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		return nil, fmt.Errorf("Datenbank vorbereiten: %w", err)
 	}
-	return &Store{db: db}, nil
+	st := &Store{db: db}
+	if err := st.migrate(); err != nil {
+		return nil, fmt.Errorf("Datenbank aktualisieren: %w", err)
+	}
+	return st, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) hasColumn(table, col string) bool {
+	rows, err := s.db.Query("SELECT name FROM pragma_table_info(?)", table)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n string
+		rows.Scan(&n)
+		if n == col {
+			return true
+		}
+	}
+	return false
+}
+
+// migrate passt ältere Datenbanken an (Version 0.1 → 0.2: Handeingaben).
+func (s *Store) migrate() error {
+	if !s.hasColumn("positions", "ovr") {
+		if _, err := s.db.Exec("ALTER TABLE positions ADD COLUMN ovr TEXT NOT NULL DEFAULT '{}'"); err != nil {
+			return err
+		}
+		// fixer Nettopreis aus 0.1 → Handeingabe EP
+		rows, err := s.db.Query("SELECT id, pauschal FROM positions WHERE pauschal IS NOT NULL")
+		if err != nil {
+			return err
+		}
+		type pv struct {
+			id int64
+			v  float64
+		}
+		var list []pv
+		for rows.Next() {
+			var x pv
+			rows.Scan(&x.id, &x.v)
+			list = append(list, x)
+		}
+		rows.Close()
+		for _, x := range list {
+			o, _ := json.Marshal(map[string]*calc.Override{calc.OvrEP: {V: x.v, Note: "fixer Nettopreis (Version 0.1)"}})
+			s.db.Exec("UPDATE positions SET ovr=?, pauschal=NULL WHERE id=?", string(o), x.id)
+		}
+	}
+	return nil
+}
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
 
@@ -326,6 +377,9 @@ func (s *Store) UpdateProject(p Project, by User) (Project, error) {
 	if len(p.Head) == 0 {
 		p.Head = json.RawMessage("{}")
 	}
+	if old, err := s.Project(p.ID); err == nil {
+		stampSettings(old.Settings, &p.Settings, by)
+	}
 	set, _ := json.Marshal(p.Settings)
 	res, err := s.db.Exec(`UPDATE projects SET kalk_nr=?,name=?,ort=?,status=?,head=?,settings=?,archived=?,version=version+1,updated_at=?,updated_by=?
 		WHERE id=? AND version=?`, p.KalkNr, p.Name, p.Ort, p.Status, string(p.Head), string(set), p.Archived, now(), by.ID, p.ID, p.Version)
@@ -361,46 +415,47 @@ func (s *Store) touch(projectID int64, by User) {
 /* ---------- Positionen ---------- */
 
 type Position struct {
-	ID        int64        `json:"id"`
-	ProjectID int64        `json:"project_id"`
-	Sort      int          `json:"sort"`
-	Pos       string       `json:"pos"`
-	Typ       string       `json:"typ"`
-	TypTitle  string       `json:"typtitle"`
-	Grp       string       `json:"grp"`
-	Text      string       `json:"text"`
-	Ort       string       `json:"ort"`
-	Einh      string       `json:"einh"`
-	B         *float64     `json:"b"`
-	H         *float64     `json:"h"`
-	Stk       float64      `json:"stk"`
-	TB        int          `json:"tb"`
-	Pauschal  *float64     `json:"pauschal"`
-	Lines     []calc.Line  `json:"lines"`
-	Labor     []calc.Labor `json:"labor"`
-	EPRef     *float64     `json:"ep_ref"` // Referenzpreis, z. B. aus Excel übernommen
-	Version   int64        `json:"version"`
-	UpdatedAt string       `json:"updated_at"`
-	UpdatedBy string       `json:"updated_by"`
+	ID        int64                     `json:"id"`
+	ProjectID int64                     `json:"project_id"`
+	Sort      int                       `json:"sort"`
+	Pos       string                    `json:"pos"`
+	Typ       string                    `json:"typ"`
+	TypTitle  string                    `json:"typtitle"`
+	Grp       string                    `json:"grp"`
+	Text      string                    `json:"text"`
+	Ort       string                    `json:"ort"`
+	Einh      string                    `json:"einh"`
+	B         *float64                  `json:"b"`
+	H         *float64                  `json:"h"`
+	Stk       float64                   `json:"stk"`
+	TB        int                       `json:"tb"`
+	Ovr       map[string]*calc.Override `json:"ovr"`
+	Lines     []calc.Line               `json:"lines"`
+	Labor     []calc.Labor              `json:"labor"`
+	EPRef     *float64                  `json:"ep_ref"` // Referenzpreis, z. B. aus Excel übernommen
+	Version   int64                     `json:"version"`
+	UpdatedAt string                    `json:"updated_at"`
+	UpdatedBy string                    `json:"updated_by"`
 }
 
 func (p Position) Calc() calc.Position {
-	return calc.Position{Stk: p.Stk, B: p.B, H: p.H, TB: p.TB, Pauschal: p.Pauschal, Lines: p.Lines, Labor: p.Labor}
+	return calc.Position{Stk: p.Stk, B: p.B, H: p.H, TB: p.TB, Ovr: p.Ovr, Lines: p.Lines, Labor: p.Labor}
 }
 
-const posCols = `p.id,p.project_id,p.sort,p.pos,p.typ,p.typtitle,p.grp,p.text,p.ort,p.einh,p.b,p.h,p.stk,p.tb,p.pauschal,p.lines,p.labor,p.ep_ref,p.version,p.updated_at,COALESCE(u.name,'')`
+const posCols = `p.id,p.project_id,p.sort,p.pos,p.typ,p.typtitle,p.grp,p.text,p.ort,p.einh,p.b,p.h,p.stk,p.tb,p.ovr,p.lines,p.labor,p.ep_ref,p.version,p.updated_at,COALESCE(u.name,'')`
 
 func scanPos(r interface{ Scan(...any) error }) (Position, error) {
 	var p Position
-	var lines, labor string
+	var lines, labor, ovr string
 	err := r.Scan(&p.ID, &p.ProjectID, &p.Sort, &p.Pos, &p.Typ, &p.TypTitle, &p.Grp, &p.Text, &p.Ort, &p.Einh, &p.B, &p.H, &p.Stk, &p.TB,
-		&p.Pauschal, &lines, &labor, &p.EPRef, &p.Version, &p.UpdatedAt, &p.UpdatedBy)
+		&ovr, &lines, &labor, &p.EPRef, &p.Version, &p.UpdatedAt, &p.UpdatedBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrNotFound
 	}
 	if err != nil {
 		return p, err
 	}
+	json.Unmarshal([]byte(ovr), &p.Ovr)
 	json.Unmarshal([]byte(lines), &p.Lines)
 	json.Unmarshal([]byte(labor), &p.Labor)
 	if p.Lines == nil {
@@ -443,7 +498,56 @@ func normTB(p *Position) {
 	if p.Labor == nil {
 		p.Labor = []calc.Labor{}
 	}
+	if p.Ovr == nil {
+		p.Ovr = map[string]*calc.Override{}
+	}
+	for k, o := range p.Ovr {
+		if o == nil || (k != calc.OvrEP && k != calc.OvrTransport && k != calc.OvrTB && k != calc.OvrDB) {
+			delete(p.Ovr, k)
+		}
+	}
 }
+
+// stamp setzt Wer/Wann bei neuen oder geänderten Handeingaben und liefert eine Beschreibung der Änderungen.
+func stamp(old, nw *Position, by User) []string {
+	t := now()
+	var ch []string
+	mark := func(label string, o, n *calc.Override) {
+		switch {
+		case n == nil && o != nil:
+			ch = append(ch, label+": wieder berechnet")
+		case n != nil && (o == nil || o.V != n.V || o.Note != n.Note):
+			n.By, n.At = by.Name, t
+			ch = append(ch, fmt.Sprintf("%s: manuell %s", label, strconv.FormatFloat(n.V, 'f', -1, 64)))
+		case n != nil:
+			n.By, n.At = o.By, o.At
+		}
+	}
+	for _, k := range []string{calc.OvrEP, calc.OvrTransport, calc.OvrTB, calc.OvrDB} {
+		var o *calc.Override
+		if old != nil {
+			o = old.Ovr[k]
+		}
+		mark(ovrLabel[k], o, nw.Ovr[k])
+	}
+	for i := range nw.Lines {
+		var o *calc.Override
+		if old != nil && i < len(old.Lines) && old.Lines[i].Text == nw.Lines[i].Text {
+			o = old.Lines[i].Ovr
+		}
+		mark("Total «"+nw.Lines[i].Text+"»", o, nw.Lines[i].Ovr)
+	}
+	for i := range nw.Labor {
+		var o *calc.Override
+		if old != nil && i < len(old.Labor) && old.Labor[i].Text == nw.Labor[i].Text {
+			o = old.Labor[i].Ovr
+		}
+		mark("Stunden «"+nw.Labor[i].Text+"»", o, nw.Labor[i].Ovr)
+	}
+	return ch
+}
+
+var ovrLabel = map[string]string{calc.OvrEP: "EP", calc.OvrTransport: "Transport/Kran", calc.OvrTB: "TB/AVOR", calc.OvrDB: "Deckungsbeitrag"}
 
 // AddPositions fügt Positionen ans Ende an (z. B. LV-Import).
 func (s *Store) AddPositions(projectID int64, ps []Position, by User, note string) (int, error) {
@@ -457,11 +561,13 @@ func (s *Store) AddPositions(projectID int64, ps []Position, by User, note strin
 	t := now()
 	for i, p := range ps {
 		normTB(&p)
+		stamp(nil, &p, by)
 		l, _ := json.Marshal(p.Lines)
 		lb, _ := json.Marshal(p.Labor)
-		if _, err := tx.Exec(`INSERT INTO positions(project_id,sort,pos,typ,typtitle,grp,text,ort,einh,b,h,stk,tb,pauschal,lines,labor,ep_ref,updated_at,updated_by)
+		ov, _ := json.Marshal(p.Ovr)
+		if _, err := tx.Exec(`INSERT INTO positions(project_id,sort,pos,typ,typtitle,grp,text,ort,einh,b,h,stk,tb,ovr,lines,labor,ep_ref,updated_at,updated_by)
 			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, projectID, maxSort+(i+1)*10, p.Pos, p.Typ, p.TypTitle, p.Grp, p.Text, p.Ort, p.Einh,
-			p.B, p.H, p.Stk, p.TB, p.Pauschal, string(l), string(lb), p.EPRef, t, by.ID); err != nil {
+			p.B, p.H, p.Stk, p.TB, string(ov), string(l), string(lb), p.EPRef, t, by.ID); err != nil {
 			return 0, err
 		}
 	}
@@ -479,23 +585,29 @@ func (s *Store) AddPositions(projectID int64, ps []Position, by User, note strin
 // UpdatePosition speichert eine Position, wenn sie seit dem Lesen niemand geändert hat.
 func (s *Store) UpdatePosition(p Position, by User) (Position, error) {
 	normTB(&p)
+	old, err := s.Position(p.ID)
+	if err != nil {
+		return p, err
+	}
+	changes := stamp(&old, &p, by)
 	l, _ := json.Marshal(p.Lines)
 	lb, _ := json.Marshal(p.Labor)
-	res, err := s.db.Exec(`UPDATE positions SET pos=?,typ=?,typtitle=?,grp=?,text=?,ort=?,einh=?,b=?,h=?,stk=?,tb=?,pauschal=?,lines=?,labor=?,ep_ref=?,
+	ov, _ := json.Marshal(p.Ovr)
+	res, err := s.db.Exec(`UPDATE positions SET pos=?,typ=?,typtitle=?,grp=?,text=?,ort=?,einh=?,b=?,h=?,stk=?,tb=?,ovr=?,lines=?,labor=?,ep_ref=?,
 		version=version+1,updated_at=?,updated_by=? WHERE id=? AND version=?`,
-		p.Pos, p.Typ, p.TypTitle, p.Grp, p.Text, p.Ort, p.Einh, p.B, p.H, p.Stk, p.TB, p.Pauschal, string(l), string(lb), p.EPRef, now(), by.ID, p.ID, p.Version)
+		p.Pos, p.Typ, p.TypTitle, p.Grp, p.Text, p.Ort, p.Einh, p.B, p.H, p.Stk, p.TB, string(ov), string(l), string(lb), p.EPRef, now(), by.ID, p.ID, p.Version)
 	if err != nil {
 		return p, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		if _, err := s.Position(p.ID); err != nil {
-			return p, err
-		}
 		return p, ErrConflict
 	}
 	out, err := s.Position(p.ID)
 	if err == nil {
 		s.Audit(by.ID, out.ProjectID, "position", out.ID, "geändert", "Pos. "+out.Pos+" "+out.Typ)
+		for _, c := range changes {
+			s.Audit(by.ID, out.ProjectID, "position", out.ID, "Handeingabe", "Pos. "+out.Pos+" · "+c)
+		}
 		s.touch(out.ProjectID, by)
 	}
 	return out, err
@@ -509,10 +621,11 @@ func (s *Store) CopyCalc(fromID int64, toIDs []int64, by User) (int, error) {
 	}
 	l, _ := json.Marshal(src.Lines)
 	lb, _ := json.Marshal(src.Labor)
+	ov, _ := json.Marshal(src.Ovr)
 	n := 0
 	for _, id := range toIDs {
-		res, err := s.db.Exec("UPDATE positions SET lines=?,labor=?,tb=?,pauschal=?,version=version+1,updated_at=?,updated_by=? WHERE id=? AND project_id=?",
-			string(l), string(lb), src.TB, src.Pauschal, now(), by.ID, id, src.ProjectID)
+		res, err := s.db.Exec("UPDATE positions SET lines=?,labor=?,tb=?,ovr=?,version=version+1,updated_at=?,updated_by=? WHERE id=? AND project_id=?",
+			string(l), string(lb), src.TB, string(ov), now(), by.ID, id, src.ProjectID)
 		if err != nil {
 			return n, err
 		}
@@ -577,4 +690,21 @@ func (s *Store) AuditLog(projectID int64, limit int) ([]AuditEntry, error) {
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// stampSettings setzt Wer/Wann bei neuen oder geänderten Budget-Zuschlägen.
+func stampSettings(old calc.Settings, nw *calc.Settings, by User) {
+	t := now()
+	for i := range nw.Zuschlaege {
+		z := &nw.Zuschlaege[i]
+		var o *calc.Zuschlag
+		if i < len(old.Zuschlaege) {
+			o = &old.Zuschlaege[i]
+		}
+		if o == nil || o.CHF != z.CHF || o.Text != z.Text || o.Note != z.Note {
+			z.By, z.At = by.Name, t
+		} else {
+			z.By, z.At = o.By, o.At
+		}
+	}
 }

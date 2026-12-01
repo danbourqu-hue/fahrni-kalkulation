@@ -10,3 +10,5 @@ func installService(args []string) error {
 	return errors.New("Dienst-Installation gibt es nur unter Windows")
 }
 func removeService() error { return errors.New("Dienst-Installation gibt es nur unter Windows") }
+
+func openBrowser(url string) {}

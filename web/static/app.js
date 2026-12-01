@@ -36,7 +36,7 @@ const when = ts => ts ? new Date(ts).toLocaleString("de-CH", { dateStyle: "short
 const shortGrp = g => { if (!g) return "Ohne Gruppe"; if (g.startsWith("Zuschläge")) return "Zuschläge"; if (g.startsWith("Diverses")) return "Diverses"; if (g.startsWith("Optionen")) return "Optionen"; if (g.includes("Schleusen")) return "Türen Schleusen DG"; if (g.startsWith("Türelemente")) return "Türelemente"; return g.split(/ aus | in |,/)[0]; };
 function ortParts(o) { const s = o || ""; const h = (s.match(/(Haus [A-Z]|Sockel [A-Z]+)/) || [])[1] || (s.includes("Dachgeschoss") ? "Dachgeschoss" : "Übrige"); const f = (s.match(/Fassade (\w+)/) || [])[1] || "–"; return { haus: h, fas: f }; }
 
-let ME = null, PROJ = null, POS = [], filt = { q: "", grp: "Alle", haus: "Alle", fas: "Alle", mode: "kacheln" };
+let ME = null, PROJ = null, POS = [], filt = { q: "", grp: "Alle", haus: "Alle", fas: "Alle", mode: "kacheln", man: false };
 const canEdit = () => ME && (ME.role === "admin" || ME.role === "kalkulation");
 
 /* ---------- API ---------- */
@@ -101,9 +101,9 @@ function projHeader(right) {
 const S = () => PROJ.settings;
 function calcP(p) { return Calc.calc(p, S()); }
 function totals() {
-  let br = 0, m2 = 0, stk = 0, hrs = { blech: 0, fab: 0, mon: 0, glas: 0 };
-  POS.forEach(p => { const c = calcP(p), q = +p.stk || 0; br += c.gp; m2 += c.m2; stk += q; for (const k in hrs) hrs[k] += (c.hrs[k] || 0) * q; });
-  return { br, m2, stk, hrs };
+  let br = 0, m2 = 0, stk = 0, man = 0, hrs = { blech: 0, fab: 0, mon: 0, glas: 0 };
+  POS.forEach(p => { const c = calcP(p), q = +p.stk || 0; br += c.gp; man += c.manuell; m2 += c.m2; stk += q; for (const k in hrs) hrs[k] += (c.hrs[k] || 0) * q; });
+  return { br, m2, stk, man, hrs };
 }
 function typen(list) { const m = new Map(); list.forEach(p => { const k = p.typ || "ohne Typ"; if (!m.has(k)) m.set(k, { typ: k, title: p.typtitle, grp: shortGrp(p.grp), items: [] }); m.get(k).items.push(p); }); return [...m.values()]; }
 function elevation(text, typtitle) {
@@ -167,7 +167,7 @@ function newProject() {
 /* ---------- Positionen ---------- */
 function kpis() {
   const T = totals(), h = Object.values(T.hrs).reduce((a, b) => a + b, 0);
-  return `<div class="kpis"><div class="kpi"><span class="eyebrow">Brutto exkl. MWST</span><span class="v">${chf(T.br)}</span><span class="s">${POS.length} Positionen · ${chf(T.stk)} Stk.</span></div>
+  return `<div class="kpis"><div class="kpi"><span class="eyebrow">Brutto exkl. MWST</span><span class="v">${chf(T.br)}</span><span class="s">${POS.length} Positionen · ${chf(T.stk)} Stk.${T.man ? ` · <span class="ovr">✎ ${T.man} von Hand</span>` : ""}</span></div>
    <div class="kpi"><span class="eyebrow">Fläche</span><span class="v">${chf(T.m2)} m²</span><span class="s">${T.m2 ? "Ø " + chf(T.br / T.m2) + " CHF/m² brutto" : "–"}</span></div>
    <div class="kpi"><span class="eyebrow">Stunden intern</span><span class="v">${chf(h)} h</span><span class="s">Fabrikation ${chf(T.hrs.fab)} h · Montage ${chf(T.hrs.mon)} h</span></div>
    <div class="kpi" id="kpi-db"><span class="eyebrow">Deckungsbeitrag effektiv</span><span class="v">…</span><span class="s">nach Abzügen</span></div></div>`;
@@ -188,7 +188,8 @@ function vPositionen() {
     <input type="search" id="q" placeholder="Suche: Pos., Typ, Beschrieb, Haus …" value="${esc(filt.q)}" aria-label="Positionen suchen">
     <select id="fh" aria-label="Haus">${hs.map(h => `<option ${h === filt.haus ? "selected" : ""}>${esc(h)}</option>`).join("")}</select>
     <select id="ff" aria-label="Fassade">${["Alle", "Nord", "Ost", "Süd", "West"].map(h => `<option value="${h}" ${h === filt.fas ? "selected" : ""}>${h === "Alle" ? "Alle Fassaden" : h}</option>`).join("")}</select>
-    <div class="seg" role="group" aria-label="Ansicht"><button data-m="kacheln" aria-pressed="${filt.mode === "kacheln"}">Kacheln</button><button data-m="liste" aria-pressed="${filt.mode === "liste"}">Liste</button></div></div>
+    <div class="seg" role="group" aria-label="Ansicht"><button data-m="kacheln" aria-pressed="${filt.mode === "kacheln"}">Kacheln</button><button data-m="liste" aria-pressed="${filt.mode === "liste"}">Liste</button></div>
+    ${POS.some(p => Calc.manual(p)) ? `<button class="chip" id="fman" aria-pressed="${filt.man}" title="Nur Positionen mit von Hand eingegebenen Zahlen">✎ Nur von Hand geänderte</button>` : ""}</div>
     <div class="chips">${grps.map(g => `<button class="chip" data-g="${esc(g)}" aria-pressed="${g === filt.grp}">${esc(g)}</button>`).join("")}</div></div><div id="res"></div>`
     : `<div class="card empty"><h3>Noch keine Positionen</h3><p class="muted">Importiere das Leistungsverzeichnis des Kunden (Excel) oder übernimm eine bestehende Excel-Kalkulation.</p></div>`);
   loadDB();
@@ -201,26 +202,27 @@ function vPositionen() {
   $("#q").oninput = e => { filt.q = e.target.value; res(); };
   $("#fh").onchange = e => { filt.haus = e.target.value; res(); };
   $("#ff").onchange = e => { filt.fas = e.target.value; res(); };
+  if ($("#fman")) $("#fman").onclick = e => { filt.man = !filt.man; e.target.setAttribute("aria-pressed", filt.man); res(); };
   V.querySelectorAll("[data-m]").forEach(b => b.onclick = () => { filt.mode = b.dataset.m; vPositionen(); });
   V.querySelectorAll("[data-g]").forEach(b => b.onclick = () => { filt.grp = b.dataset.g; V.querySelectorAll("[data-g]").forEach(x => x.setAttribute("aria-pressed", x === b)); res(); });
   res();
   function filtered() { const q = filt.q.trim().toLowerCase(); return POS.filter(p => { const o = ortParts(p.ort);
-    return (filt.grp === "Alle" || shortGrp(p.grp) === filt.grp) && (filt.haus === "Alle" || o.haus === filt.haus) && (filt.fas === "Alle" || o.fas === filt.fas)
+    return (filt.grp === "Alle" || shortGrp(p.grp) === filt.grp) && (filt.haus === "Alle" || o.haus === filt.haus) && (filt.fas === "Alle" || o.fas === filt.fas) && (!filt.man || Calc.manual(p) > 0)
       && (!q || (p.pos + " " + p.typ + " " + p.typtitle + " " + p.text + " " + p.ort).toLowerCase().includes(q)); }); }
   function res() {
     const L = filtered(), R = $("#res");
     if (!L.length) { R.innerHTML = `<div class="card muted">Keine Positionen für diesen Filter.</div>`; return; }
     if (filt.mode === "liste") {
       R.innerHTML = `<div class="tbl-wrap"><table><thead><tr><th>Pos.</th><th>Typ</th><th>Beschrieb</th><th>Ort</th><th class="n">B × H m</th><th class="n">Stk.</th><th class="n">m²</th><th class="n">EP CHF</th><th class="n">CHF/m²</th><th class="n">GP CHF</th></tr></thead><tbody>${
-        L.map(p => { const c = calcP(p); return `<tr class="click" data-id="${p.id}"><td class="mono">${esc(p.pos)}</td><td><b>${esc(p.typ)}</b></td><td>${esc(p.text)}</td><td class="muted">${esc(p.ort)}</td><td class="n">${p.b && p.h ? n3(p.b) + " × " + n3(p.h) : "–"}</td><td class="n">${n3(p.stk)}</td><td class="n">${c.m2 ? chf(c.m2, 1) : "–"}</td><td class="n">${chf(c.ep)}</td><td class="n">${c.area ? chf(c.ep / c.area) : "–"}</td><td class="n">${chf(c.gp)}</td></tr>`; }).join("")
+        L.map(p => { const c = calcP(p); return `<tr class="click" data-id="${p.id}"><td class="mono">${esc(p.pos)}${c.manuell ? ` <span class="pill ovr" title="${c.manuell} Zahl(en) von Hand eingegeben">✎ ${c.manuell}</span>` : ""}</td><td><b>${esc(p.typ)}</b></td><td>${esc(p.text)}</td><td class="muted">${esc(p.ort)}</td><td class="n">${p.b && p.h ? n3(p.b) + " × " + n3(p.h) : "–"}</td><td class="n">${n3(p.stk)}</td><td class="n">${c.m2 ? chf(c.m2, 1) : "–"}</td><td class="n${Calc.has((p.ovr || {}).ep) ? " ovr" : ""}" ${Calc.has((p.ovr || {}).ep) ? `title="Fixer EP von Hand, berechnet ${chf(c.ep_calc)}"` : ""}>${chf(c.ep)}</td><td class="n">${c.area ? chf(c.ep / c.area) : "–"}</td><td class="n">${chf(c.gp)}</td></tr>`; }).join("")
       }</tbody><tfoot><tr><td colspan="5">${L.length} Positionen</td><td class="n">${chf(L.reduce((a, p) => a + (+p.stk || 0), 0))}</td><td class="n">${chf(L.reduce((a, p) => a + calcP(p).m2, 0), 1)}</td><td></td><td></td><td class="n">${chf(L.reduce((a, p) => a + calcP(p).gp, 0))}</td></tr></tfoot></table></div>`;
       R.querySelectorAll("tr[data-id]").forEach(tr => tr.onclick = () => location.hash = `#/p/${PROJ.id}/erfassung/${tr.dataset.id}`);
       return;
     }
     R.innerHTML = `<div class="tiles">${typen(L).map(t => { const cs = t.items.map(calcP); const gp = cs.reduce((a, c) => a + c.gp, 0), stk = t.items.reduce((a, p) => a + (+p.stk || 0), 0), m2 = cs.reduce((a, c) => a + c.m2, 0);
-      const eps = cs.map(c => c.ep), mn = Math.min(...eps), mx = Math.max(...eps), leer = t.items.filter(p => !p.lines.length && !p.labor.length && p.pauschal == null).length;
+      const eps = cs.map(c => c.ep), mn = Math.min(...eps), mx = Math.max(...eps), leer = t.items.filter(p => !p.lines.length && !p.labor.length && !Calc.has((p.ovr || {}).ep)).length, man = cs.reduce((a, c) => a + c.manuell, 0);
       return `<a class="tile" href="#/p/${PROJ.id}/erfassung/${t.items[0].id}" style="text-decoration:none;color:inherit"><div class="top"><div class="elev">${elevation(t.items[0].text, t.title)}</div><div style="min-width:0"><div class="code">${esc(t.typ)}</div><div class="title">${esc(t.title)}</div></div></div>
-       <div class="row"><span class="pill">${esc(t.grp)}</span>${stk === 0 ? `<span class="pill warn">nicht im Total</span>` : ""}${leer ? `<span class="pill warn">${leer} offen</span>` : `<span class="pill good">kalkuliert</span>`}</div>
+       <div class="row"><span class="pill">${esc(t.grp)}</span>${stk === 0 ? `<span class="pill warn">nicht im Total</span>` : ""}${leer ? `<span class="pill warn">${leer} offen</span>` : `<span class="pill good">kalkuliert</span>`}${man ? `<span class="pill ovr" title="Zahlen, die von Hand statt berechnet eingegeben sind">✎ ${man} von Hand</span>` : ""}</div>
        <div class="stats"><div><b>${t.items.length}</b><span>Pos.</span></div><div><b>${n3(stk)}</b><span>Stk.</span></div><div><b>${m2 ? chf(m2) : "–"}</b><span>m²</span></div></div>
        <div class="spread"><span class="total">CHF ${chf(gp)}</span><span class="mono muted" style="font-size:.78rem">EP ${mn === mx ? chf(mn) : chf(mn) + "–" + chf(mx)}</span></div></a>`; }).join("")}</div>`;
   }
@@ -230,13 +232,13 @@ async function upload(input, kind) {
   toast(`«${f.name}» wird eingelesen …`);
   try {
     const r = await api("POST", `/api/projekte/${PROJ.id}/import/${kind}`, fd, true);
-    toast(kind === "lv" ? `LV eingelesen: ${r.count} Positionen in ${r.typen} Typen.` : `Kalkulation übernommen: ${r.aktualisiert} Positionen ergänzt, ${r.neu} neu angelegt.`);
+    toast(kind === "lv" ? `LV eingelesen: ${r.count} Positionen in ${r.typen} Typen.` : `Kalkulation übernommen: ${r.aktualisiert} Positionen ergänzt, ${r.neu} neu angelegt${r.manuell ? `, ${r.manuell} Handeingaben aus Excel erkannt und gelb markiert` : ""}.`);
     await loadProject(PROJ.id); vPositionen();
   } catch (e) { fail(e); } finally { input.value = ""; }
 }
 
 /* ---------- Positionserfassung ---------- */
-let saveTimer = null, dirty = false, EDIT = null;
+let saveTimer = null, dirty = false, EDIT = null, refreshErf = null;
 function vErfassung(posId) {
   const V = shell("erfassung");
   if (!POS.length) { V.innerHTML = projHeader() + `<div class="card empty muted">Noch keine Positionen. Importiere zuerst das LV unter «Positionen».</div>`; return; }
@@ -265,22 +267,21 @@ function vErfassung(posId) {
      <div class="field"><label for="f-stk">Stück</label><input class="n" id="f-stk" type="number" step="1" value="${p.stk}" ${dis}></div>
      <div class="field"><label>Fläche / Umfang</label><div class="ro" id="f-area"></div></div>
      <div class="field"><label for="f-tb">TB/AVOR-Stufe</label><select id="f-tb" ${dis}>${[1, 2, 3].map(k => `<option value="${k}" ${+p.tb === k ? "selected" : ""}>Stufe ${k} · ${S().tb[k]}%</option>`).join("")}</select></div>
-     <div class="field"><label for="f-pau">Fixer Nettopreis</label><input class="n" id="f-pau" type="number" step="any" placeholder="leer = kalkuliert" value="${p.pauschal ?? ""}" ${dis}></div>
      <div class="field wide"><label for="f-ort">Ort / Bemerkung</label><input id="f-ort" value="${esc(p.ort)}" ${dis}></div></div></section>
     <section class="card"><div class="sec-h"><h3>Material &amp; Fremdleistungen</h3>${ro ? "" : `<button class="btn small" id="addL">+ Zeile</button>`}</div>
      <div class="tbl-wrap"><table><thead><tr><th>Gruppe</th><th>Bezeichnung</th><th class="n">Menge</th><th class="n">EP CHF</th><th class="n">Faktor</th><th class="n">Total</th><th></th></tr></thead><tbody>${
       p.lines.map((l, i) => `<tr><td><span class="gdot" style="background:${GC[l.g] || "#888"}"></span><select data-l="${i}" data-f="g" aria-label="Gruppe" style="width:auto;max-width:190px" ${dis}>${gOpts(l.g)}</select></td>
-       <td><input data-l="${i}" data-f="t" value="${esc(l.t)}" aria-label="Bezeichnung" ${dis}></td><td><input class="n" data-l="${i}" data-f="m" value="${l.m}" aria-label="Menge" title="Zahl, oder =m2 bzw. =U für Fläche/Umfang" ${dis}></td>
+       <td><input data-l="${i}" data-f="t" value="${esc(l.t)}" aria-label="Bezeichnung" ${dis}></td><td><input class="n" data-l="${i}" data-f="m" value="${esc(l.fx || l.m)}" aria-label="Menge" title="Zahl, oder =m2 bzw. =U für Fläche/Umfang" ${dis}></td>
        <td><input class="n" data-l="${i}" data-f="ep" type="number" step="any" value="${l.ep}" aria-label="Einzelpreis" ${dis}></td><td><input class="n" data-l="${i}" data-f="f" type="number" step="any" value="${l.f}" aria-label="Faktor" style="min-width:50px" ${dis}></td>
-       <td class="n" data-tot="${i}"></td><td>${ro ? "" : `<button class="btn ghost small" data-dl="${i}" aria-label="Zeile löschen">✕</button>`}</td></tr>`).join("") || `<tr><td colspan="7" class="muted">Noch kein Material erfasst.</td></tr>`
+       <td class="n">${ovrCell("l", i, ro)}</td><td>${ro ? "" : `<button class="btn ghost small" data-dl="${i}" aria-label="Zeile löschen">✕</button>`}</td></tr>`).join("") || `<tr><td colspan="7" class="muted">Noch kein Material erfasst.</td></tr>`
      }</tbody><tfoot><tr><td colspan="5">Material total</td><td class="n" id="tmat"></td><td></td></tr></tfoot></table></div>
-     <p class="hint">Menge «=m2» übernimmt die Fläche B × H, «=U» den Umfang 2 × (B + H). Gruppen entsprechen den Budget-Konten.</p></section>
+     <p class="hint">Menge «=m2» übernimmt die Fläche B × H, «=U» den Umfang 2 × (B + H) und rechnet bei geänderten Massen mit. Gruppen entsprechen den Budget-Konten.<br>Wer im Feld «Total» eine Zahl eintippt, ersetzt die Rechnung. Das Feld wird <span class="ovr">gelb</span>, der berechnete Wert bleibt im Tooltip sichtbar, ↺ setzt zurück.</p></section>
     <section class="card"><div class="sec-h"><h3>Arbeit</h3>${ro ? "" : `<button class="btn small" id="addA">+ Zeile</button>`}</div>
      <div class="tbl-wrap"><table><thead><tr><th>Bereich</th><th>Tätigkeit</th><th class="n">Stk.</th><th class="n">Std./Stk.</th><th class="n">Stk.</th><th class="n">Min./Stk.</th><th class="n">Stunden</th><th></th></tr></thead><tbody>${
       p.labor.map((x, i) => `<tr><td><select data-a="${i}" data-f="k" aria-label="Bereich" style="width:auto" ${dis}>${lOpts(x.k)}</select></td><td><input data-a="${i}" data-f="t" value="${esc(x.t)}" aria-label="Tätigkeit" ${dis}></td>
        <td><input class="n" data-a="${i}" data-f="stk" type="number" step="any" value="${x.stk}" aria-label="Stück für Stunden" ${dis}></td><td><input class="n" data-a="${i}" data-f="std" type="number" step="any" value="${x.std}" aria-label="Stunden pro Stück" ${dis}></td>
        <td><input class="n" data-a="${i}" data-f="stk2" type="number" step="any" value="${x.stk2}" aria-label="Stück für Minuten" ${dis}></td><td><input class="n" data-a="${i}" data-f="min" type="number" step="any" value="${x.min}" aria-label="Minuten pro Stück" ${dis}></td>
-       <td class="n" data-h="${i}"></td><td>${ro ? "" : `<button class="btn ghost small" data-da="${i}" aria-label="Zeile löschen">✕</button>`}</td></tr>`).join("") || `<tr><td colspan="8" class="muted">Noch keine Arbeit erfasst.</td></tr>`
+       <td class="n">${ovrCell("a", i, ro)}</td><td>${ro ? "" : `<button class="btn ghost small" data-da="${i}" aria-label="Zeile löschen">✕</button>`}</td></tr>`).join("") || `<tr><td colspan="8" class="muted">Noch keine Arbeit erfasst.</td></tr>`
      }</tbody></table></div></section>
     ${ro ? "" : `<div class="row"><button class="btn" id="delP" style="color:var(--bad)">Position löschen</button></div>`}
    </div>
@@ -290,15 +291,21 @@ function vErfassung(posId) {
      <button class="btn" id="copyAll" ${sib.length > 1 ? "" : "disabled"}>Auf alle ${sib.length - 1} weiteren vom Typ ${esc(p.typ)}</button></div></div>`}</aside></div>`;
   if (ro) { upd(); return; }
   const bind = (id, k, num) => $("#" + id).oninput = e => { p[k] = num ? (e.target.value === "" ? null : +e.target.value) : e.target.value; if (k === "stk" && p.stk == null) p.stk = 0; changed(); };
-  bind("f-pos", "pos"); bind("f-typ", "typ"); bind("f-typtitle", "typtitle"); bind("f-text", "text"); bind("f-b", "b", 1); bind("f-h", "h", 1); bind("f-stk", "stk", 1); bind("f-ort", "ort"); bind("f-pau", "pauschal", 1);
+  bind("f-pos", "pos"); bind("f-typ", "typ"); bind("f-typtitle", "typtitle"); bind("f-text", "text"); bind("f-b", "b", 1); bind("f-h", "h", 1); bind("f-stk", "stk", 1); bind("f-ort", "ort");
   $("#f-tb").onchange = e => { p.tb = +e.target.value; changed(); };
   V.querySelectorAll("[data-l]").forEach(el => el.oninput = el.onchange = () => { const l = p.lines[+el.dataset.l], f = el.dataset.f;
     if (f === "g") { l.g = el.value; el.previousElementSibling.style.background = GC[el.value]; }
     else if (f === "t") l.t = el.value;
-    else if (f === "m") l.m = qty(el.value, p);
+    else if (f === "m") { const q = qty(el.value); l.fx = q.fx; l.m = q.m; }
     else l[f] = +el.value;
     changed(); });
   V.querySelectorAll("[data-a]").forEach(el => el.oninput = el.onchange = () => { const x = p.labor[+el.dataset.a], f = el.dataset.f; x[f] = (f === "k" || f === "t") ? el.value : +el.value; changed(); });
+  // Handeingabe direkt im Feld Total bzw. Stunden
+  V.querySelectorAll("[data-ov]").forEach(el => el.oninput = () => { const [kind, i] = el.dataset.ov.split(":"), o = kind === "l" ? p.lines[+i] : p.labor[+i];
+    const v = el.value.trim().replace(/'/g, "").replace(",", ".");
+    if (v === "") delete o.ovr; else if (!isNaN(+v)) o.ovr = { ...(o.ovr || {}), v: +v, by: undefined, at: undefined, note: o.ovr?.note };
+    changed(); });
+  V.querySelectorAll("[data-ovr]").forEach(b => b.onclick = () => { const [kind, i] = b.dataset.ovr.split(":"); delete (kind === "l" ? p.lines[+i] : p.labor[+i]).ovr; save(p, true); });
   V.querySelectorAll("[data-dl]").forEach(b => b.onclick = () => { p.lines.splice(+b.dataset.dl, 1); save(p, true); });
   V.querySelectorAll("[data-da]").forEach(b => b.onclick = () => { p.labor.splice(+b.dataset.da, 1); save(p, true); });
   $("#addL").onclick = () => { p.lines.push({ g: "Glas", t: "", m: 1, ep: 0, f: 1 }); save(p, true); };
@@ -308,40 +315,82 @@ function vErfassung(posId) {
   const copy = async to => { if (dirty) await save(p); try { const r = await api("POST", `/api/positionen/${p.id}/uebertragen`, { to: to.map(s => s.id) }); toast(`Kalkulation auf ${r.count} Positionen übertragen.`); await loadProject(PROJ.id); vErfassung(p.id); } catch (e) { fail(e); } };
   $("#copySame").onclick = () => copy(same);
   $("#copyAll").onclick = () => confirmDlg(`Kalkulation von Pos. ${p.pos} auf alle ${sib.length - 1} weiteren Positionen vom Typ ${p.typ} übertragen? Auch Positionen mit anderen Massen werden überschrieben.`, "Übertragen", () => copy(sib.filter(s => s.id !== p.id)));
-  upd();
+  upd(); refreshErf = upd;
   function changed() { dirty = true; const s = $("#saved"); s.textContent = "Ungespeicherte Änderungen …"; s.classList.add("dirty"); upd(); clearTimeout(saveTimer); saveTimer = setTimeout(() => save(p), 900); }
   function upd() {
     const c = calcP(p);
     $("#f-area").textContent = c.area ? `${chf(c.area, 2)} m² · U ${chf(2 * (p.b + p.h), 2)} m` : "–";
-    p.lines.forEach((l, i) => { const td = V.querySelector(`[data-tot="${i}"]`); if (td) td.textContent = chf(l.m * l.ep * l.f, 2); });
-    p.labor.forEach((x, i) => { const td = V.querySelector(`[data-h="${i}"]`); if (td) td.textContent = n3((+x.stk || 0) * (+x.std || 0) + (+x.stk2 || 0) * (+x.min || 0) / 60); });
+    p.lines.forEach((l, i) => paintOvr(V, "l:" + i, l.ovr, Calc.lineCalc(l, p), 2));
+    p.labor.forEach((x, i) => paintOvr(V, "a:" + i, x.ovr, Calc.hoursCalc(x), 3));
     $("#tmat").textContent = chf(c.mat, 2);
-    const byG = {}; p.lines.forEach(l => byG[l.g] = (byG[l.g] || 0) + l.m * l.ep * l.f);
+    const byG = {}; p.lines.forEach(l => byG[l.g] = (byG[l.g] || 0) + Calc.lineTotal(l, p));
     const segs = Object.entries(byG).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]), tot = c.hk || 1;
     const ref = p.ep_ref != null ? (Math.abs(c.ep - p.ep_ref) < 1 ? `<span class="pill good">✓ wie Excel</span>` : `<span class="pill warn">Excel ${chf(p.ep_ref)}</span>`) : "";
-    $("#wf").innerHTML = `<div class="spread" style="margin-bottom:8px"><h3>Preisaufbau</h3>${p.pauschal != null ? `<span class="pill">Fixpreis</span>` : ref}</div>
+    const O = p.ovr || {};
+    const prow = (k, label, v, calcd, cls, dec) => { const o = O[k], on = Calc.has(o);
+      return `<div class="l ${cls}${on ? " ovr" : ""}" ${on ? `title="${esc(ovrTip(o, chf(calcd, dec)))}"` : ""}><span>${label}${on ? ` <span class="calcd">· berechnet ${chf(calcd, dec)}</span>` : ""}</span><span>${chf(v, dec)}${ro ? "" : ` <button class="ovrbtn" data-pk="${k}" aria-label="${esc(label)} von Hand setzen" title="Von Hand setzen">✎</button>${on ? `<button class="ovrbtn" data-pr="${k}" aria-label="${esc(label)} zurücksetzen" title="Zurück zum berechneten Wert">↺</button>` : ""}`}</span></div>`; };
+    const nm = c.manuell;
+    $("#wf").innerHTML = `<div class="spread" style="margin-bottom:8px"><h3>Preisaufbau</h3><div class="row" style="gap:6px">${nm ? `<span class="pill ovr">✎ ${nm} von Hand</span>` : ""}${ref}</div></div>
      <div class="bar" aria-hidden="true">${segs.map(([g, v]) => `<i style="width:${v / tot * 100}%;background:${GC[g] || "#888"}"></i>`).join("")}<i style="width:${c.lab / tot * 100}%;background:var(--fg)"></i></div>
      <div class="legend" style="margin:8px 0 10px">${segs.slice(0, 5).map(([g]) => `<span><span class="gdot" style="background:${GC[g] || "#888"}"></span>${esc(g)}</span>`).join("")}<span><span class="gdot" style="background:var(--fg)"></span>Arbeit</span></div>
      <div class="wf"><div class="l"><span>Material &amp; Fremdleistungen</span><span>${chf(c.mat, 2)}</span></div>
       ${LABOR.filter(l => c.hrs[l.k] > 0).map(l => `<div class="l ind"><span>${l.n} ${n3(c.hrs[l.k])} h × ${S().rates[l.k]}</span><span>${chf(c.hrs[l.k] * S().rates[l.k], 2)}</span></div>`).join("")}
       <div class="l"><span>Arbeit intern</span><span>${chf(c.lab, 2)}</span></div><div class="l sub"><span>Herstellkosten direkt</span><span>${chf(c.hk, 2)}</span></div>
-      <div class="l ind"><span>+ Transport / Kran ${S().transport}%</span><span>${chf(c.tr, 2)}</span></div><div class="l ind"><span>+ TB/AVOR Stufe ${p.tb} · ${S().tb[p.tb]}%</span><span>${chf(c.tb, 2)}</span></div>
-      <div class="l sub"><span>Selbstkosten</span><span>${chf(c.sk, 2)}</span></div><div class="l ind"><span>+ Deckungsbeitrag ${S().db}%</span><span>${chf(c.db, 2)}</span></div>
-      <div class="ep"><span class="muted">EP pro Stück</span><b>${chf(c.ep)}</b></div><div class="l"><span>CHF / m²</span><span>${c.area ? chf(c.ep / c.area, 2) : "–"}</span></div>
-      <div class="l sub"><span>GP · ${n3(p.stk)} Stk.</span><span>${chf(c.gp)}</span></div></div>${p.pauschal != null ? `<p class="hint">Fixer Nettopreis: ohne Transport, TB und DB.</p>` : ""}`;
+      ${prow("transport", `+ Transport / Kran ${S().transport}%`, c.tr, c.calcd.tr, "ind", 2)}${prow("tb", `+ TB/AVOR Stufe ${p.tb} · ${S().tb[p.tb]}%`, c.tb, c.calcd.tb, "ind", 2)}
+      <div class="l sub"><span>Selbstkosten</span><span>${chf(c.sk, 2)}</span></div>${prow("db", Calc.has(O.ep) ? "+ Deckungsbeitrag (aus fixem EP)" : `+ Deckungsbeitrag ${S().db}%`, c.db, c.calcd.db, "ind", 2)}
+      ${(() => { const on = Calc.has(O.ep); return `<div class="ep${on ? " ovr" : ""}" ${on ? `title="${esc(ovrTip(O.ep, chf(c.ep_calc)))}"` : ""} style="${on ? "border-radius:6px;padding:6px 8px" : ""}"><span class="muted">EP pro Stück${on ? `<br><span class="calcd">berechnet ${chf(c.ep_calc)}</span>` : ""}</span><span><b>${chf(c.ep)}</b>${ro ? "" : ` <button class="ovrbtn" data-pk="ep" aria-label="EP von Hand setzen" title="Fixen EP setzen">✎</button>${on ? `<button class="ovrbtn" data-pr="ep" aria-label="EP zurücksetzen" title="Zurück zum berechneten EP">↺</button>` : ""}`}</span></div>`; })()}
+      <div class="l"><span>CHF / m²</span><span>${c.area ? chf(c.ep / c.area, 2) : "–"}</span></div>
+      <div class="l sub"><span>GP · ${n3(p.stk)} Stk.</span><span>${chf(c.gp)}</span></div></div>
+      ${nm ? `<p class="hint"><span class="legend-ovr"><i></i>Gelb = von Hand eingegeben.</span> Fahre mit der Maus darüber für den berechneten Wert, wer und wann.</p>` : ""}`;
+    if (ro) return;
+    const names = { transport: "Transport / Kran", tb: "TB/AVOR", db: "Deckungsbeitrag", ep: "EP pro Stück (fixer Preis)" }, calcOf = { transport: c.calcd.tr, tb: c.calcd.tb, db: c.calcd.db, ep: c.ep_calc };
+    $("#wf").querySelectorAll("[data-pk]").forEach(b => b.onclick = () => { const k = b.dataset.pk;
+      ovrDlg(names[k], calcOf[k], O[k], (v, note) => { p.ovr = p.ovr || {}; p.ovr[k] = { v, note }; save(p, true); }); });
+    $("#wf").querySelectorAll("[data-pr]").forEach(b => b.onclick = () => { delete p.ovr[b.dataset.pr]; save(p, true); });
   }
 }
-function qty(v, p) { const s = String(v).trim().toLowerCase();
-  if (s === "=m2") return p.b && p.h ? +(p.b * p.h).toFixed(4) : 0;
-  if (s === "=u") return p.b && p.h ? +(2 * (p.b + p.h)).toFixed(4) : 0;
-  return +s.replace(",", ".") || 0; }
+// Mengeneingabe: Formel bleibt gespeichert und rechnet bei neuen Massen mit.
+function qty(v) { const s = String(v).trim().toLowerCase();
+  if (s === "=m2") return { fx: "=m2", m: 0 };
+  if (s === "=u") return { fx: "=U", m: 0 };
+  return { fx: "", m: +s.replace(/'/g, "").replace(",", ".") || 0 }; }
+// Feld, das gerechnet wird, aber von Hand überschrieben werden darf (Total Material, Stunden).
+function ovrCell(kind, i, ro) {
+  const k = kind + ":" + i;
+  if (ro) return `<span data-ovv="${k}"></span>`;
+  return `<div class="ovrcell"><input class="n" data-ov="${k}" inputmode="decimal" aria-label="${kind === "l" ? "Total" : "Stunden"}, Zahl eintippen ersetzt die Rechnung"><button class="ovrbtn" data-ovr="${k}" aria-label="Zurück zum berechneten Wert" title="Zurück zum berechneten Wert" hidden>↺</button></div>`;
+}
+function paintOvr(V, k, o, calcd, dec) {
+  const on = Calc.has(o), fmt = v => dec === 3 ? n3(v) : chf(v, dec);
+  const tip = on ? ovrTip(o, fmt(calcd)) : "Berechnet. Eine Zahl eintippen ersetzt die Rechnung.";
+  const sp = V.querySelector(`[data-ovv="${k}"]`);
+  if (sp) { sp.textContent = fmt(on ? o.v : calcd); sp.className = on ? "ovr" : ""; sp.title = tip; return; }
+  const el = V.querySelector(`[data-ov="${k}"]`); if (!el) return;
+  if (document.activeElement !== el) el.value = on ? String(o.v) : (dec === 3 ? +calcd.toFixed(3) : calcd.toFixed(2));
+  el.classList.toggle("ovr", on); el.title = tip;
+  el.nextElementSibling.hidden = !on;
+}
+function ovrTip(o, calcd) {
+  return `Von Hand eingegeben${o.by ? " von " + o.by : ""}${o.at ? ", " + when(o.at) : ""}. Berechnet wäre ${calcd}.${o.note ? " Notiz: " + o.note : ""}`;
+}
+function ovrDlg(name, calcd, cur, ok) {
+  const d = $("#dlg"), on = Calc.has(cur);
+  d.innerHTML = `<form method="dialog" style="display:flex;flex-direction:column;gap:14px;min-width:min(360px,80vw)"><h3>${esc(name)} von Hand setzen</h3>
+   <p class="muted" style="margin:0">Berechnet: <b class="mono">${chf(calcd, 2)}</b>. Der eingetippte Wert ersetzt die Rechnung und wird gelb markiert. Er bleibt, bis du ihn zurücksetzt.</p>
+   <div class="field"><label for="ov-v">Wert CHF</label><input class="n" id="ov-v" inputmode="decimal" value="${on ? cur.v : ""}" required></div>
+   <div class="field"><label for="ov-n">Begründung (empfohlen)</label><input id="ov-n" value="${esc(cur?.note || "")}" placeholder="z. B. Field Test ohne Zuschläge"></div>
+   <div class="row"><button class="btn primary" value="ok">Übernehmen</button><button class="btn" value="no" formnovalidate>Abbrechen</button></div></form>`;
+  d.onclose = () => { d.onclose = null; if (d.returnValue !== "ok") return; const v = +$("#ov-v").value.replace(/'/g, "").replace(",", ".");
+    if (!isNaN(v)) ok(v, $("#ov-n").value.trim()); };
+  d.showModal(); setTimeout(() => $("#ov-v").select(), 0);
+}
 async function save(p, rerender) {
   clearTimeout(saveTimer);
   try {
     const out = await api("PUT", `/api/positionen/${p.id}`, p);
     Object.assign(p, out); dirty = false;
     const s = $("#saved"); if (s) { s.textContent = "Gespeichert " + when(out.updated_at); s.classList.remove("dirty"); }
-    if (rerender) vErfassung(p.id);
+    if (rerender) vErfassung(p.id); else if (EDIT === p && refreshErf && !dirty) refreshErf(); // Wer/Wann der Handeingaben nachführen
   } catch (e) {
     if (e.status === 409) { const c = $("#conflict"); if (c) c.innerHTML = `<div class="notice bad"><b>Nicht gespeichert:</b> ${esc(e.message)} <button class="btn small" id="reload">Neu laden</button></div>`;
       $("#reload").onclick = async () => { dirty = false; await loadProject(PROJ.id); vErfassung(p.id); }; }
@@ -362,11 +411,11 @@ async function vAbschluss() {
   const pct = v => T.netto ? (v / T.netto * 100).toFixed(1) + "%" : "";
   const line = (l, v, c) => `<tr><td>${l}</td><td class="n">${chf(v)}</td><td class="n">${pct(v)}</td><td style="width:30%"><div class="bar" style="height:8px"><i style="width:${Math.max(0, v / max * 100)}%;background:${c}"></i></div></td></tr>`;
   const matFremd = rows.reduce((a, g) => a + g.v, 0) + T.zuschlaege + T.transport + T.finanz;
-  const f = (k, label, step) => `<div class="field"><label for="s-${k}">${label}</label><input class="n" id="s-${k}" type="number" step="${step || 0.1}" value="${s[k]}" ${ro}></div>`;
+  const f = (k, label, step, cls) => `<div class="field"><label for="s-${k}">${label}</label><input class="n ${cls || ""}" id="s-${k}" type="number" step="${step || 0.1}" value="${s[k]}" ${ro}></div>`;
   V.innerHTML = projHeader() + `<div class="erf"><div style="display:flex;flex-direction:column;gap:16px;min-width:0">
    <section class="card"><h3 style="margin-bottom:12px">Budget-Kontrolle · Kosten nach Konto</h3><div class="tbl-wrap"><table><thead><tr><th>Konto</th><th class="n">CHF</th><th class="n">% Netto</th><th></th></tr></thead><tbody>
     ${rows.map(g => line(`<span class="gdot" style="background:${g.c}"></span>${g.konto}`, g.v, g.c)).join("")}
-    ${(s.zuschlaege || []).map(z => line(`Zuschlag: ${esc(z.t)}`, z.v, "var(--muted)")).join("")}
+    ${(s.zuschlaege || []).map(z => line(`<span class="ovr" title="${esc(ovrTip({ by: z.by, at: z.at, note: z.note }, "0"))}">✎ Zuschlag: ${esc(z.t)}</span>`, z.v, "var(--ovr-line)")).join("")}
     ${line("36150+36300 Transport / Kran", T.transport, "var(--muted)")}${line(`36900 Betrieb + Finanzkosten ${s.finanz}%`, T.finanz, "var(--muted)")}
     <tr><td><b>1) Material + Fremdaufwand</b></td><td class="n"><b>${chf(matFremd)}</b></td><td class="n">${pct(matFremd)}</td><td></td></tr>
     ${LABOR.map(l => line(`${l.n} · ${chf(T.hours[l.k] || 0)} h × ${s.rates[l.k]}`, T.arbeit_chf[l.k] || 0, "var(--fg)")).join("")}
@@ -375,18 +424,43 @@ async function vAbschluss() {
     <tr><td>Deckungsbeitrag (Netto − direkte Kosten)</td><td class="n" style="color:${T.db_chf < 0 ? "var(--bad)" : "var(--good)"}">${chf(T.db_chf)}</td><td class="n">${T.db_pct.toFixed(1)}%</td><td></td></tr></tfoot></table></div>
     ${T.db_chf < 0 ? `<div class="notice bad" style="margin-top:12px"><b>Achtung:</b> Kalkuliert sind ${s.db}% Deckungsbeitrag. Nach den Abzügen bleibt ein negativer DB von CHF ${chf(T.db_chf)}.</div>` : ""}</section>
    <section class="card"><div class="sec-h"><h3>Manuelle Zuschläge (Budget)</h3>${ro ? "" : `<button class="btn small" id="addZ">+ Zuschlag</button>`}</div>
-    <div class="tbl-wrap"><table><thead><tr><th>Bezeichnung</th><th class="n">CHF</th><th></th></tr></thead><tbody>${(s.zuschlaege || []).map((z, i) => `<tr><td><input data-z="${i}" data-f="t" value="${esc(z.t)}" aria-label="Bezeichnung" ${ro}></td><td><input class="n" data-z="${i}" data-f="v" type="number" step="any" value="${z.v}" aria-label="Betrag" ${ro}></td><td>${ro ? "" : `<button class="btn ghost small" data-dz="${i}" aria-label="Zuschlag löschen">✕</button>`}</td></tr>`).join("") || `<tr><td colspan="3" class="muted">Keine. Hier kommen Kosten hin, die keiner Position gehören, z. B. Werkzeugkosten.</td></tr>`}</tbody></table></div></section></div>
+    <div class="tbl-wrap"><table><thead><tr><th>Bezeichnung</th><th class="n">CHF</th><th>Begründung</th><th>Wer / wann</th><th></th></tr></thead><tbody>${(s.zuschlaege || []).map((z, i) => `<tr><td><input data-z="${i}" data-f="t" value="${esc(z.t)}" aria-label="Bezeichnung" ${ro}></td><td><input class="n ovr" data-z="${i}" data-f="v" type="number" step="any" value="${z.v}" aria-label="Betrag" ${ro}></td><td><input data-z="${i}" data-f="note" value="${esc(z.note || "")}" aria-label="Begründung" placeholder="Wofür?" ${ro}></td><td class="muted" style="font-size:.8rem;white-space:nowrap">${esc(z.by || "")}${z.at ? "<br>" + when(z.at) : ""}</td><td>${ro ? "" : `<button class="btn ghost small" data-dz="${i}" aria-label="Zuschlag löschen">✕</button>`}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">Keine. Hier kommen Kosten hin, die keiner Position gehören, z. B. Werkzeugkosten.</td></tr>`}</tbody></table></div></section></div>
    <aside class="aside"><section class="card"><h3 style="margin-bottom:10px">Offertsumme</h3>
-    <div class="fields" style="margin-bottom:12px">${f("rabatt", "Rabatt %")}${f("skonto", "Skonto %")}${f("bauabzug", "Bauabzüge %", 0.0001)}${f("pauschalabzug", "Abzug CHF", 1)}${f("mwst", "MWST %")}</div>
+    <div class="fields" style="margin-bottom:12px">${f("rabatt", "Rabatt %")}${f("skonto", "Skonto %")}${f("bauabzug", "Bauabzüge %", 0.0001)}${f("pauschalabzug", "Abzug CHF", 1, s.pauschalabzug ? "ovr" : "")}${f("mwst", "MWST %")}</div>
     <div class="wf"><div class="l"><span>Brutto</span><span>${chf(T.brutto, 2)}</span></div><div class="l ind"><span>− Rabatt ${s.rabatt}%</span><span>${chf(T.rabatt, 2)}</span></div>
      <div class="l ind"><span>− Skonto ${s.skonto}%</span><span>${chf(T.skonto, 2)}</span></div><div class="l ind"><span>− Bauabzüge ${n3(s.bauabzug)}%</span><span>${chf(T.bauabzug, 2)}</span></div>
-     <div class="l ind"><span>− Abzug pauschal</span><span>${chf(T.pauschalabzug, 2)}</span></div><div class="l sub"><span>Netto exkl. MWST</span><span>${chf(T.netto, 2)}</span></div>
-     <div class="l ind"><span>+ MWST ${s.mwst}%</span><span>${chf(T.mwst, 2)}</span></div><div class="ep"><span class="muted">Netto inkl. MWST</span><b style="font-size:1.6rem">${chf(T.inkl, 2)}</b></div></div></section></aside></div>`;
+     <div class="l ind${T.pauschalabzug ? " ovr" : ""}" ${s.pauschalabzug_note ? `title="${esc(s.pauschalabzug_note)}"` : ""}><span>− Abzug pauschal${s.pauschalabzug_note ? ` <span class="calcd">· ${esc(s.pauschalabzug_note)}</span>` : ""}</span><span>${chf(T.pauschalabzug, 2)}</span></div><div class="l sub"><span>Netto exkl. MWST</span><span>${chf(T.netto, 2)}</span></div>
+     <div class="l ind"><span>+ MWST ${s.mwst}%</span><span>${chf(T.mwst, 2)}</span></div><div class="ep"><span class="muted">Netto inkl. MWST</span><b style="font-size:1.6rem">${chf(T.inkl, 2)}</b></div></div></section></aside></div>${manList(T)}`;
+  V.querySelectorAll("[data-goto]").forEach(tr => tr.onclick = () => location.hash = `#/p/${PROJ.id}/erfassung/${tr.dataset.goto}`);
   if (ro) return;
-  ["rabatt", "skonto", "bauabzug", "pauschalabzug", "mwst"].forEach(k => $("#s-" + k).onchange = e => { s[k] = +e.target.value; saveProject().then(vAbschluss); });
-  V.querySelectorAll("[data-z]").forEach(el => el.onchange = () => { const z = s.zuschlaege[+el.dataset.z]; z[el.dataset.f] = el.dataset.f === "v" ? +el.value : el.value; saveProject().then(vAbschluss); });
+  ["rabatt", "skonto", "bauabzug", "pauschalabzug", "mwst"].forEach(k => $("#s-" + k).onchange = e => { s[k] = +e.target.value; if (k === "pauschalabzug" && !s[k]) delete s.pauschalabzug_note; saveProject().then(vAbschluss); });
+  V.querySelectorAll("[data-z]").forEach(el => el.onchange = () => { const z = s.zuschlaege[+el.dataset.z]; z[el.dataset.f] = el.dataset.f === "v" ? +el.value : el.value; delete z.by; delete z.at; saveProject().then(vAbschluss); });
   V.querySelectorAll("[data-dz]").forEach(b => b.onclick = () => { s.zuschlaege.splice(+b.dataset.dz, 1); saveProject().then(vAbschluss); });
   $("#addZ").onclick = () => { s.zuschlaege = s.zuschlaege || []; s.zuschlaege.push({ t: "Neuer Zuschlag", v: 0 }); saveProject().then(vAbschluss); };
+}
+// Übersicht aller von Hand eingegebenen Zahlen im Projekt, mit Wirkung aufs Brutto.
+function manList(T) {
+  const rows = [], gpOf = p => calcP(p).gp;
+  POS.forEach(p => {
+    const base = gpOf(p), c = calcP(p), O = p.ovr || {};
+    const eff = mut => { const q = JSON.parse(JSON.stringify(p)); mut(q); return base - gpOf(q); };
+    const add = (was, calcd, o, mut, dec) => rows.push({ p, was, calcd, o, w: eff(mut), dec });
+    const lab = { transport: "Transport / Kran", tb: "TB/AVOR", db: "Deckungsbeitrag", ep: "EP fix" };
+    for (const k of ["ep", "transport", "tb", "db"]) if (Calc.has(O[k])) add(lab[k], k === "ep" ? c.ep_calc : c.calcd[k === "transport" ? "tr" : k], O[k], q => delete q.ovr[k], 2);
+    p.lines.forEach((l, i) => Calc.has(l.ovr) && add(`Total «${l.t || l.g}»`, Calc.lineCalc(l, p), l.ovr, q => delete q.lines[i].ovr, 2));
+    p.labor.forEach((x, i) => Calc.has(x.ovr) && add(`Stunden «${x.t || x.k}»`, Calc.hoursCalc(x), x.ovr, q => delete q.labor[i].ovr, 3));
+  });
+  const s = S(), zs = s.zuschlaege || [], zsum = zs.reduce((a, z) => a + (+z.v || 0), 0);
+  const fmt = (v, d) => d === 3 ? n3(v) + " h" : chf(v, 2);
+  const n = rows.length + zs.length + (s.pauschalabzug ? 1 : 0);
+  if (!n) return `<section class="card"><div class="sec-h"><h3>Von Hand eingegebene Zahlen</h3><span class="pill good">keine</span></div><p class="hint" style="margin:0">Alle Zahlen sind berechnet.</p></section>`;
+  return `<section class="card"><div class="sec-h"><h3>Von Hand eingegebene Zahlen</h3><span class="pill ovr">✎ ${n}</span></div>
+   <p class="hint" style="margin:0 0 10px">Diese Zahlen sind eingetippt statt berechnet und überall <span class="ovr">gelb</span> markiert. Wirkung = Unterschied zum berechneten Wert im Brutto (Positionen) bzw. in den Kosten (Zuschläge) und im Netto (Abzug).</p>
+   <div class="tbl-wrap"><table><thead><tr><th>Pos.</th><th>Was</th><th class="n">Berechnet</th><th class="n">Von Hand</th><th class="n">Wirkung CHF</th><th>Wer / wann</th><th>Begründung</th></tr></thead><tbody>
+    ${rows.map(r => `<tr class="click" data-goto="${r.p.id}"><td class="mono">${esc(r.p.pos)}</td><td>${esc(r.was)}</td><td class="n muted">${fmt(r.calcd, r.dec)}</td><td class="n"><span class="ovr">${fmt(r.o.v, r.dec)}</span></td><td class="n">${chf(r.w)}</td><td class="muted" style="font-size:.8rem;white-space:nowrap">${esc(r.o.by || "")}${r.o.at ? "<br>" + when(r.o.at) : ""}</td><td style="font-size:.85rem">${esc(r.o.note || "")}</td></tr>`).join("")}
+    ${zs.map(z => `<tr><td class="muted">Budget</td><td>Zuschlag «${esc(z.t)}»</td><td class="n muted">0.00</td><td class="n"><span class="ovr">${chf(z.v, 2)}</span></td><td class="n">${chf(z.v)}</td><td class="muted" style="font-size:.8rem;white-space:nowrap">${esc(z.by || "")}${z.at ? "<br>" + when(z.at) : ""}</td><td style="font-size:.85rem">${esc(z.note || "")}</td></tr>`).join("")}
+    ${s.pauschalabzug ? `<tr><td class="muted">Budget</td><td>Abzug pauschal</td><td class="n muted">0.00</td><td class="n"><span class="ovr">${chf(s.pauschalabzug, 2)}</span></td><td class="n">${chf(-s.pauschalabzug)}</td><td></td><td style="font-size:.85rem">${esc(s.pauschalabzug_note || "")}</td></tr>` : ""}</tbody>
+    <tfoot><tr><td colspan="4">Wirkung Positionen aufs Brutto</td><td class="n">${chf(T.manuell_wirkung ?? rows.reduce((a, r) => a + r.w, 0))}</td><td colspan="2"></td></tr>${zs.length ? `<tr><td colspan="4">Zuschläge in den Kosten</td><td class="n">${chf(zsum)}</td><td colspan="2"></td></tr>` : ""}</tfoot></table></div></section>`;
 }
 async function saveProject() {
   try { const out = await api("PUT", `/api/projekte/${PROJ.id}`, PROJ); PROJ = out; toast("Gespeichert."); }

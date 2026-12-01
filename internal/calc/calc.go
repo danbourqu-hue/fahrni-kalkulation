@@ -4,27 +4,73 @@ package calc
 
 import "math"
 
+// Override ist ein von Hand eingesetzter Wert anstelle des berechneten.
+// Der berechnete Wert bleibt erhalten und wird daneben angezeigt.
+type Override struct {
+	V    float64 `json:"v"`
+	By   string  `json:"by,omitempty"`
+	At   string  `json:"at,omitempty"`
+	Note string  `json:"note,omitempty"`
+}
+
 // Line ist eine Material- oder Fremdleistungszeile: Menge × EP × Faktor.
 type Line struct {
-	Gruppe string  `json:"g"`
-	Text   string  `json:"t"`
-	Menge  float64 `json:"m"`
-	EP     float64 `json:"ep"`
-	Faktor float64 `json:"f"`
+	Gruppe string    `json:"g"`
+	Text   string    `json:"t"`
+	Menge  float64   `json:"m"`
+	Fx     string    `json:"fx,omitempty"` // Mengenformel: "=m2" (B × H) oder "=U" (Umfang)
+	EP     float64   `json:"ep"`
+	Faktor float64   `json:"f"`
+	Ovr    *Override `json:"ovr,omitempty"` // Total von Hand
 }
 
 // Labor ist eine Arbeitszeile: Stück × Stunden + Stück × Minuten / 60.
 type Labor struct {
-	Bereich string  `json:"k"` // blech, fab, mon, glas
-	Text    string  `json:"t"`
-	Stk     float64 `json:"stk"`
-	Std     float64 `json:"std"`
-	Stk2    float64 `json:"stk2"`
-	Min     float64 `json:"min"`
+	Bereich string    `json:"k"` // blech, fab, mon, glas
+	Text    string    `json:"t"`
+	Stk     float64   `json:"stk"`
+	Std     float64   `json:"std"`
+	Stk2    float64   `json:"stk2"`
+	Min     float64   `json:"min"`
+	Ovr     *Override `json:"ovr,omitempty"` // Stunden von Hand
 }
 
-func (l Labor) Hours() float64 { return l.Stk*l.Std + l.Stk2*l.Min/60 }
-func (l Line) Total() float64  { return l.Menge * l.EP * l.Faktor }
+// CalcHours sind die Stunden nach Formel, Hours berücksichtigt eine Handeingabe.
+func (l Labor) CalcHours() float64 { return l.Stk*l.Std + l.Stk2*l.Min/60 }
+func (l Labor) Hours() float64 {
+	if l.Ovr != nil {
+		return l.Ovr.V
+	}
+	return l.CalcHours()
+}
+
+// Qty ist die Menge, bei einer Mengenformel aus den Massen der Position.
+func (l Line) Qty(b, h *float64) float64 {
+	if b != nil && h != nil {
+		switch l.Fx {
+		case "=m2":
+			return *b * *h
+		case "=U":
+			return 2 * (*b + *h)
+		}
+	}
+	return l.Menge
+}
+func (l Line) CalcTotal(b, h *float64) float64 { return l.Qty(b, h) * l.EP * l.Faktor }
+func (l Line) Total(b, h *float64) float64 {
+	if l.Ovr != nil {
+		return l.Ovr.V
+	}
+	return l.CalcTotal(b, h)
+}
+
+// Keys der Handeingaben auf Positionsebene.
+const (
+	OvrEP        = "ep"
+	OvrTransport = "transport"
+	OvrTB        = "tb"
+	OvrDB        = "db"
+)
 
 // Settings sind die Ansätze (Blatt «Ansätze») und Konditionen (Blatt «Budget»).
 type Settings struct {
@@ -36,14 +82,19 @@ type Settings struct {
 	Skonto        float64            `json:"skonto"`
 	Bauabzug      float64            `json:"bauabzug"`
 	Pauschalabzug float64            `json:"pauschalabzug"`
+	PauschalNote  string             `json:"pauschalabzug_note,omitempty"`
 	MWST          float64            `json:"mwst"`
 	Finanz        float64            `json:"finanz"`
 	Zuschlaege    []Zuschlag         `json:"zuschlaege"`
 }
 
+// Zuschlag ist ein von Hand eingesetzter Betrag im Budget, der keiner Position gehört.
 type Zuschlag struct {
 	Text string  `json:"t"`
 	CHF  float64 `json:"v"`
+	Note string  `json:"note,omitempty"`
+	By   string  `json:"by,omitempty"`
+	At   string  `json:"at,omitempty"`
 }
 
 // DefaultSettings entspricht den Werten im Blatt «Ansätze» (Stand 2025).
@@ -58,13 +109,51 @@ func DefaultSettings() Settings {
 
 // Position ist eine LV-Position mit ihrer Kalkulation.
 type Position struct {
-	Stk      float64  `json:"stk"`
-	B        *float64 `json:"b"`
-	H        *float64 `json:"h"`
-	TB       int      `json:"tb"`
-	Pauschal *float64 `json:"pauschal"` // fixer Nettopreis ohne Zuschläge
-	Lines    []Line   `json:"lines"`
-	Labor    []Labor  `json:"labor"`
+	Stk   float64              `json:"stk"`
+	B     *float64             `json:"b"`
+	H     *float64             `json:"h"`
+	TB    int                  `json:"tb"`
+	Ovr   map[string]*Override `json:"ovr"` // ep, transport, tb, db
+	Lines []Line               `json:"lines"`
+	Labor []Labor              `json:"labor"`
+}
+
+// Manual zählt die Handeingaben einer Position.
+func (p Position) Manual() int {
+	n := 0
+	for _, o := range p.Ovr {
+		if o != nil {
+			n++
+		}
+	}
+	for _, l := range p.Lines {
+		if l.Ovr != nil {
+			n++
+		}
+	}
+	for _, l := range p.Labor {
+		if l.Ovr != nil {
+			n++
+		}
+	}
+	return n
+}
+
+// WithoutOverrides gibt die Position so zurück, wie sie ohne Handeingaben gerechnet würde.
+func (p Position) WithoutOverrides() Position {
+	q := p
+	q.Ovr = nil
+	q.Lines = make([]Line, len(p.Lines))
+	for i, l := range p.Lines {
+		l.Ovr = nil
+		q.Lines[i] = l
+	}
+	q.Labor = make([]Labor, len(p.Labor))
+	for i, l := range p.Labor {
+		l.Ovr = nil
+		q.Labor[i] = l
+	}
+	return q
 }
 
 var Bereiche = []string{"blech", "fab", "mon", "glas"}
@@ -79,16 +168,18 @@ type Result struct {
 	Selbstk    float64            `json:"selbstkosten"`
 	DB         float64            `json:"db"`
 	EP         float64            `json:"ep"`
+	EPCalc     float64            `json:"ep_calc"` // EP ohne Handeingabe beim EP selbst
 	GP         float64            `json:"gp"`
 	Flaeche    float64            `json:"flaeche"`
 	FlaecheTot float64            `json:"flaeche_total"`
 }
 
 // Calc rechnet eine Position wie Blatt «Devi», Spalten AN–AU.
+// Handeingaben ersetzen den jeweiligen berechneten Wert, alles danach rechnet damit weiter.
 func Calc(p Position, s Settings) Result {
 	r := Result{Hours: map[string]float64{}}
 	for _, l := range p.Lines {
-		r.Material += l.Total()
+		r.Material += l.Total(p.B, p.H)
 	}
 	for _, l := range p.Labor {
 		r.Hours[l.Bereich] += l.Hours()
@@ -97,15 +188,20 @@ func Calc(p Position, s Settings) Result {
 		r.Arbeit += h * s.Rates[k]
 	}
 	r.HK = r.Material + r.Arbeit
-	if p.Pauschal != nil {
-		r.Selbstk = r.HK
-		r.EP = *p.Pauschal
-	} else {
-		r.Transport = r.HK * s.Transport / 100
-		r.TB = r.HK * s.TB[itoa(p.TB)] / 100
-		r.Selbstk = r.HK + r.Transport + r.TB
-		r.DB = r.Selbstk * s.DB / 100
-		r.EP = excelRound(r.Selbstk + r.DB)
+	ov := func(k string, calc float64) float64 {
+		if o := p.Ovr[k]; o != nil {
+			return o.V
+		}
+		return calc
+	}
+	r.Transport = ov(OvrTransport, r.HK*s.Transport/100)
+	r.TB = ov(OvrTB, r.HK*s.TB[itoa(p.TB)]/100)
+	r.Selbstk = r.HK + r.Transport + r.TB
+	r.DB = ov(OvrDB, r.Selbstk*s.DB/100)
+	r.EPCalc = excelRound(r.Selbstk + r.DB)
+	r.EP = ov(OvrEP, r.EPCalc)
+	if p.Ovr[OvrEP] != nil {
+		r.DB = r.EP - r.Selbstk // effektiver DB bei fixem EP
 	}
 	r.GP = r.EP * p.Stk
 	if p.B != nil && p.H != nil {
@@ -132,26 +228,28 @@ func round5(x float64) float64 { return math.Round(x/0.05) * 0.05 }
 
 // Totals entspricht dem Blatt «Budget».
 type Totals struct {
-	Brutto        float64            `json:"brutto"`
-	Rabatt        float64            `json:"rabatt"`
-	Skonto        float64            `json:"skonto"`
-	Bauabzug      float64            `json:"bauabzug"`
-	Pauschalabzug float64            `json:"pauschalabzug"`
-	Netto         float64            `json:"netto"`
-	MWST          float64            `json:"mwst"`
-	Inkl          float64            `json:"inkl"`
-	Flaeche       float64            `json:"flaeche"`
-	Stueck        float64            `json:"stueck"`
-	ByGroup       map[string]float64 `json:"by_group"`
-	Zuschlaege    float64            `json:"zuschlaege"`
-	Hours         map[string]float64 `json:"hours"`
-	ArbeitCHF     map[string]float64 `json:"arbeit_chf"`
-	Transport     float64            `json:"transport"`
-	TB            float64            `json:"tb"`
-	Finanz        float64            `json:"finanz"`
-	Direkt        float64            `json:"direkt"`
-	DBCHF         float64            `json:"db_chf"`
-	DBPct         float64            `json:"db_pct"`
+	Brutto         float64            `json:"brutto"`
+	Rabatt         float64            `json:"rabatt"`
+	Skonto         float64            `json:"skonto"`
+	Bauabzug       float64            `json:"bauabzug"`
+	Pauschalabzug  float64            `json:"pauschalabzug"`
+	Netto          float64            `json:"netto"`
+	MWST           float64            `json:"mwst"`
+	Inkl           float64            `json:"inkl"`
+	Flaeche        float64            `json:"flaeche"`
+	Stueck         float64            `json:"stueck"`
+	ByGroup        map[string]float64 `json:"by_group"`
+	Zuschlaege     float64            `json:"zuschlaege"`
+	Hours          map[string]float64 `json:"hours"`
+	ArbeitCHF      map[string]float64 `json:"arbeit_chf"`
+	Transport      float64            `json:"transport"`
+	TB             float64            `json:"tb"`
+	Finanz         float64            `json:"finanz"`
+	Direkt         float64            `json:"direkt"`
+	DBCHF          float64            `json:"db_chf"`
+	DBPct          float64            `json:"db_pct"`
+	Manuell        int                `json:"manuell"`         // Anzahl Handeingaben in Positionen
+	ManuellWirkung float64            `json:"manuell_wirkung"` // Wirkung der Handeingaben auf das Brutto
 }
 
 func Sum(ps []Position, s Settings) Totals {
@@ -164,7 +262,11 @@ func Sum(ps []Position, s Settings) Totals {
 		t.Transport += r.Transport * p.Stk
 		t.TB += r.TB * p.Stk
 		for _, l := range p.Lines {
-			t.ByGroup[l.Gruppe] += l.Total() * p.Stk
+			t.ByGroup[l.Gruppe] += l.Total(p.B, p.H) * p.Stk
+		}
+		if n := p.Manual(); n > 0 {
+			t.Manuell += n
+			t.ManuellWirkung += r.GP - Calc(p.WithoutOverrides(), s).GP
 		}
 		for k, h := range r.Hours {
 			t.Hours[k] += h * p.Stk

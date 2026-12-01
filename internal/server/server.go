@@ -527,11 +527,21 @@ func (s *Server) importKalk(w http.ResponseWriter, r *http.Request, u store.User
 	// Ansätze und Konditionen aus der Datei übernehmen
 	p.Settings.Rates, p.Settings.TB, p.Settings.DB, p.Settings.Transport = res.Settings.Rates, res.Settings.TB, res.Settings.DB, res.Settings.Transport
 	p.Settings.Rabatt, p.Settings.Skonto, p.Settings.Bauabzug, p.Settings.MWST = res.Settings.Rabatt, res.Settings.Skonto, res.Settings.Bauabzug, res.Settings.MWST
+	if len(res.Settings.Zuschlaege) > 0 {
+		p.Settings.Zuschlaege = res.Settings.Zuschlaege
+	}
+	if res.Settings.Pauschalabzug != 0 {
+		p.Settings.Pauschalabzug, p.Settings.PauschalNote = res.Settings.Pauschalabzug, res.Settings.PauschalNote
+	}
 	if _, err := s.st.UpdateProject(p, u); err != nil {
 		return err
 	}
 	s.st.Audit(u.ID, id, "projekt", id, "Kalkulation übernommen", name)
-	return writeJSON(w, map[string]int{"aktualisiert": len(upd), "neu": len(add)})
+	manuell := 0
+	for _, x := range res.Positions {
+		manuell += x.Calc().Manual()
+	}
+	return writeJSON(w, map[string]int{"aktualisiert": len(upd), "neu": len(add), "manuell": manuell + len(res.Settings.Zuschlaege) + map[bool]int{true: 1}[res.Settings.Pauschalabzug != 0]})
 }
 
 /* ---------- Benutzer ---------- */

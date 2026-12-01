@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"time"
 
 	"golang.org/x/sys/windows/svc"
@@ -25,6 +26,7 @@ type service struct{ c config }
 func (s service) Execute(args []string, req <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
 	status <- svc.Status{State: svc.StartPending}
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, s.c) }()
 	status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
@@ -100,4 +102,11 @@ func removeService() error {
 	s.Control(svc.Stop)
 	time.Sleep(2 * time.Second)
 	return s.Delete()
+}
+
+// openBrowser öffnet die Adresse im Standardbrowser von Windows.
+func openBrowser(url string) {
+	if err := exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start(); err != nil {
+		log.Printf("Browser konnte nicht geöffnet werden: %v", err)
+	}
 }

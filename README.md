@@ -15,6 +15,13 @@ die Positionserfassung, Abschluss/Budget, Ansätze, Benutzer mit Rollen und ein 
   in `daten\sicherung` (täglich, die letzten 30 bleiben) und `protokoll.log`.
 - Die App macht **keine Verbindungen ins Internet**. Schriften, Skripte und Daten sind alle eingebaut.
 
+## Ausprobieren auf dem eigenen PC
+
+`kalkulation.exe` in einen eigenen Ordner legen (z. B. `C:\FahrniKalkulation-Test`) und doppelklicken.
+Es öffnet sich ein schwarzes Fenster mit dem ersten Passwort für «admin», und der Browser geht auf
+`http://localhost:8080` auf. Beenden: Fenster schliessen. Daten liegen im Unterordner `daten`.
+Fragt Windows nach der Firewall, genügt für den Test «Abbrechen» (dann nur auf diesem PC erreichbar).
+
 ## Installation auf dem Windows-Server
 
 1. Ordner anlegen, z. B. `C:\Programme\FahrniKalkulation`, und `kalkulation.exe` hineinkopieren.
@@ -69,7 +76,15 @@ Pro Position (wie Blatt «Devi»):
 2. \+ Transport/Kran 3.5 % der Herstellkosten
 3. \+ TB/AVOR 12 % (Stufe 1), 6 % oder 3 % der Herstellkosten
 4. \+ Deckungsbeitrag 16.7 % auf die Summe, gerundet auf ganze Franken = EP
-5. Positionen mit fixem Nettopreis erhalten keine Zuschläge.
+
+### Handeingaben (von Hand eingetippte Zahlen)
+
+Material-Total, Stunden, Transport, TB, DB und EP können statt berechnet von Hand gesetzt werden.
+Der berechnete Wert bleibt daneben gespeichert, das Feld wird gelb, Wer/Wann/Begründung werden festgehalten
+und im Protokoll als «Handeingabe» vermerkt. ↺ setzt auf den berechneten Wert zurück.
+Ist der EP fix, ergibt sich der DB als EP − Selbstkosten. Der Abschluss listet alle Handeingaben mit ihrer Wirkung.
+Der Excel-Import erkennt gelöschte Formeln (Devi AO/AP/AT, Kalkulation-Blöcke) sowie Zahlen,
+die in Budget-Formeln dazugerechnet oder abgezogen werden (z. B. `=Total_Material_4+28300`, `=G20-G21-300`).
 
 Abschluss (wie Blatt «Budget»): Brutto − Rabatt − Skonto − Bauabzüge − Pauschalabzug = Netto, + MWST,
 jeweils auf 5 Rappen gerundet. Direkte Kosten = Material + Zuschläge + Transport + 0.8 % Finanzkosten + Arbeit + TB.
@@ -90,5 +105,5 @@ Aufbau des Codes: `internal/calc` Rechenlogik · `internal/importer` LV- und Exc
 
 ## Nächste Stufen
 
-2. Offerte als PDF, Grobofferte nach m²-Preis, SIA-451-Import
+2. Offerte als PDF, Grobofferte nach m²-Preis, SIA-451-Import, Export für Pro Concept
 3. Auftrag (Auftragsbegleitblatt), Nachträge, Schlussrechnung
