@@ -169,7 +169,7 @@ function newProject() {
 /* ---------- Positionen ---------- */
 function kpis() {
   const T = totals(), h = Object.values(T.hrs).reduce((a, b) => a + b, 0);
-  return `<div class="kpis"><div class="kpi"><span class="eyebrow">Brutto exkl. MWST</span><span class="v">${chf(T.br)}</span><span class="s">${POS.length} Positionen · ${chf(T.stk)} Stk.${T.man ? ` · <span class="ovr">✎ ${T.man} von Hand</span>` : ""}</span></div>
+  return `<div class="kpis"><div class="kpi"><span class="eyebrow">Brutto exkl. MWST</span><span class="v">${chf(T.br)}</span><span class="s">${POS.length} Positionen · ${chf(T.stk)} Stk.${T.man ? ` · <span class="ovr" style="white-space:nowrap">✎ ${T.man} von Hand</span>` : ""}</span></div>
    <div class="kpi"><span class="eyebrow">Fläche</span><span class="v">${chf(T.m2)} m²</span><span class="s">${T.m2 ? "Ø " + chf(T.br / T.m2) + " CHF/m² brutto" : "–"}</span></div>
    <div class="kpi"><span class="eyebrow">Stunden intern</span><span class="v">${chf(h)} h</span><span class="s">Fabrikation ${chf(T.hrs.fab)} h · Montage ${chf(T.hrs.mon)} h</span></div>
    <div class="kpi" id="kpi-db"><span class="eyebrow">Deckungsbeitrag effektiv</span><span class="v">…</span><span class="s">nach Abzügen</span></div></div>`;
@@ -272,8 +272,8 @@ function vErfassung(posId) {
      <div class="field wide"><label for="f-ort">Ort / Bemerkung</label><input id="f-ort" value="${esc(p.ort)}" ${dis}></div></div></section>
     <section class="card"><div class="sec-h"><h3>Material &amp; Fremdleistungen</h3>${ro ? "" : `<button class="btn small" id="addL">+ Zeile</button>`}</div>
      <div class="tbl-wrap"><table><thead><tr><th>Gruppe</th><th>Bezeichnung</th><th class="n">Menge</th><th class="n">EP CHF</th><th class="n">Faktor</th><th class="n">Total</th><th></th></tr></thead><tbody>${
-      p.lines.map((l, i) => `<tr><td><span class="gdot" style="background:${GC[l.g] || "#888"}"></span><select data-l="${i}" data-f="g" aria-label="Gruppe" style="width:auto;max-width:190px" ${dis}>${gOpts(l.g)}</select></td>
-       <td><input data-l="${i}" data-f="t" value="${esc(l.t)}" aria-label="Bezeichnung" ${dis}></td><td><input class="n" data-l="${i}" data-f="m" value="${esc(l.fx || l.m)}" aria-label="Menge" title="Zahl, oder =m2 bzw. =U für Fläche/Umfang" ${dis}></td>
+      p.lines.map((l, i) => `<tr><td style="white-space:nowrap"><span class="gdot" style="background:${GC[l.g] || "#888"}"></span><select data-l="${i}" data-f="g" aria-label="Gruppe" style="width:170px" ${dis}>${gOpts(l.g)}</select></td>
+       <td><input data-l="${i}" data-f="t" value="${esc(l.t)}" aria-label="Bezeichnung" title="${esc(l.t)}" style="min-width:150px" ${dis}></td><td><input class="n" data-l="${i}" data-f="m" value="${esc(l.fx || l.m)}" aria-label="Menge" title="Zahl, oder =m2 bzw. =U für Fläche/Umfang" ${dis}></td>
        <td><input class="n" data-l="${i}" data-f="ep" type="number" step="any" value="${l.ep}" aria-label="Einzelpreis" ${dis}></td><td><input class="n" data-l="${i}" data-f="f" type="number" step="any" value="${l.f}" aria-label="Faktor" style="min-width:50px" ${dis}></td>
        <td class="n">${ovrCell("l", i, ro)}</td><td>${ro ? "" : `<button class="btn ghost small" data-dl="${i}" aria-label="Zeile löschen">✕</button>`}</td></tr>`).join("") || `<tr><td colspan="7" class="muted">Noch kein Material erfasst.</td></tr>`
      }</tbody><tfoot><tr><td colspan="5">Material total</td><td class="n" id="tmat"></td><td></td></tr></tfoot></table></div>

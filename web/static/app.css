@@ -110,7 +110,7 @@ tbody tr.click{cursor:pointer} tbody tr.click:hover td{background:var(--accent-s
 td input,td select{width:100%;min-width:60px;border:1px solid transparent;background:transparent;padding:5px 6px;border-radius:6px}
 td input:hover,td select:hover{border-color:var(--line)}
 td input:focus,td select:focus{border-color:var(--accent);background:var(--surface);outline:none}
-td input.n{text-align:right;font-family:var(--f-mono)}
+td input.n{text-align:right;font-family:var(--f-mono);min-width:78px}
 tfoot td{font-weight:600;background:var(--surface2)}
 .gdot{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;vertical-align:middle}
 /* Erfassung */
