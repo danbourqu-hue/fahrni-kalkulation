@@ -54,8 +54,10 @@ let tt; function toast(m) { const t = $("#toast"); t.textContent = m; t.hidden =
 const fail = e => toast(e.message);
 
 /* ---------- Anmeldung ---------- */
+// Logo wie auf der neuen Website: runde Marke mit kursivem F, daneben FAHRNI und Unterzeile.
+function logo(sub) { return `<div class="brand"><span class="logo-mark" aria-hidden="true">F</span><span class="logo-name">FAHRNI<small>${esc(sub)}</small></span></div>`; }
 function showLogin(msg) {
-  root.innerHTML = `<div class="login"><form class="card" id="lf"><div class="brand">FAHRNI<small>Kalkulation</small></div>
+  root.innerHTML = `<div class="login"><form class="card" id="lf">${logo("Kalkulation")}
    <div class="field"><label for="lu">Benutzername</label><input id="lu" autocomplete="username" required></div>
    <div class="field"><label for="lp">Passwort</label><input id="lp" type="password" autocomplete="current-password" required></div>
    <div class="err" id="le">${esc(msg || "")}</div><button class="btn primary">Anmelden</button>
@@ -66,7 +68,7 @@ function showLogin(msg) {
     catch (err) { $("#le").textContent = err.message; } };
 }
 function showChangePw(forced) {
-  root.innerHTML = `<div class="login"><form class="card" id="pf"><div class="brand">FAHRNI<small>${forced ? "Bitte setze zuerst ein eigenes Passwort" : "Passwort ändern"}</small></div>
+  root.innerHTML = `<div class="login"><form class="card" id="pf">${logo(forced ? "Bitte setze zuerst ein eigenes Passwort" : "Passwort ändern")}
    <div class="field"><label for="po">Bisheriges Passwort</label><input id="po" type="password" autocomplete="current-password" required></div>
    <div class="field"><label for="pn">Neues Passwort (mind. 10 Zeichen)</label><input id="pn" type="password" autocomplete="new-password" minlength="10" required></div>
    <div class="field"><label for="pn2">Neues Passwort wiederholen</label><input id="pn2" type="password" autocomplete="new-password" required></div>
@@ -81,7 +83,7 @@ function showChangePw(forced) {
 function shell(active) {
   const p = PROJ;
   const pl = p ? [["positionen", "01", "Positionen"], ["erfassung", "02", "Positionserfassung"], ["abschluss", "03", "Abschluss & Budget"], ["ansaetze", "04", "Ansätze"], ["kopfdaten", "05", "Kopfdaten"], ["protokoll", "06", "Protokoll"]] : [];
-  root.innerHTML = `<div class="app"><nav class="side" aria-label="Navigation"><div class="brand">FAHRNI<small>Kalkulation</small></div>
+  root.innerHTML = `<div class="app"><nav class="side" aria-label="Navigation">${logo("Kalkulation")}
    <div class="navlist"><a href="#/projekte" aria-current="${active === "projekte" ? "page" : "false"}"><span class="step">00</span>Projekte</a><a href="#/vorlage" aria-current="${active === "vorlage" ? "page" : "false"}"><span class="step">⧉</span>Projektvorlage</a>
    ${pl.length ? `<div class="sep"></div>` + pl.map(([k, s, n]) => `<a href="#/p/${p.id}/${k}" aria-current="${active === k ? "page" : "false"}"><span class="step">${s}</span>${n}</a>`).join("") : ""}
    ${ME.role === "admin" ? `<div class="sep"></div><a href="#/benutzer" aria-current="${active === "benutzer" ? "page" : "false"}"><span class="step">⚙</span>Benutzer</a>` : ""}</div>
