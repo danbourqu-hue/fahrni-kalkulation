@@ -55,7 +55,7 @@ func ParseKalkulation(r io.Reader) (KalkResult, error) {
 		res.Projekt = kopf.s(21, col("C"))
 		res.KalkNr = kopf.s(11, col("E"))
 	}
-	for r := 8; r < len(devi) && r < 2000; r++ {
+	for r := 8; r < len(devi); r++ {
 		idx, ok := devi.f(r, col("A"))
 		text := devi.s(r, col("E"))
 		posV, hasPos := devi.f(r, col("B"))
