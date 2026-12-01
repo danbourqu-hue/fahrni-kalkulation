@@ -1,0 +1,608 @@
+// Package server stellt die Web-Oberfläche und die JSON-API bereit.
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"fahrni/kalkulation/internal/calc"
+	"fahrni/kalkulation/internal/importer"
+	"fahrni/kalkulation/internal/store"
+)
+
+const (
+	cookieName  = "fk_session"
+	sessionTTL  = 12 * time.Hour
+	maxUpload   = 64 << 20
+	maxJSONBody = 4 << 20
+)
+
+type Server struct {
+	st     *store.Store
+	static fs.FS
+	secure bool // Cookie nur über HTTPS
+	mu     sync.Mutex
+	fails  map[string][]time.Time // fehlgeschlagene Logins pro Adresse
+}
+
+func New(st *store.Store, static fs.FS, secure bool) *Server {
+	return &Server{st: st, static: static, secure: secure, fails: map[string][]time.Time{}}
+}
+
+type ctxUser struct{}
+
+type handler func(w http.ResponseWriter, r *http.Request, u store.User) error
+
+type httpErr struct {
+	code int
+	msg  string
+}
+
+func (e httpErr) Error() string { return e.msg }
+
+func bad(msg string) error       { return httpErr{400, msg} }
+func forbidden(msg string) error { return httpErr{403, msg} }
+
+func (s *Server) Handler() http.Handler {
+	m := http.NewServeMux()
+	m.HandleFunc("POST /api/login", s.login)
+	m.HandleFunc("POST /api/logout", s.logout)
+	m.Handle("GET /api/me", s.auth(s.me, false))
+	m.Handle("POST /api/me/passwort", s.auth(s.changePassword, false))
+
+	m.Handle("GET /api/projekte", s.auth(s.listProjects, false))
+	m.Handle("POST /api/projekte", s.auth(s.createProject, true))
+	m.Handle("GET /api/projekte/{id}", s.auth(s.getProject, false))
+	m.Handle("PUT /api/projekte/{id}", s.auth(s.updateProject, true))
+	m.Handle("DELETE /api/projekte/{id}", s.auth(s.deleteProject, true))
+	m.Handle("GET /api/projekte/{id}/positionen", s.auth(s.listPositions, false))
+	m.Handle("POST /api/projekte/{id}/positionen", s.auth(s.addPosition, true))
+	m.Handle("POST /api/projekte/{id}/import/lv", s.auth(s.importLV, true))
+	m.Handle("POST /api/projekte/{id}/import/kalkulation", s.auth(s.importKalk, true))
+	m.Handle("GET /api/projekte/{id}/total", s.auth(s.totals, false))
+	m.Handle("GET /api/projekte/{id}/protokoll", s.auth(s.audit, false))
+	m.Handle("PUT /api/positionen/{id}", s.auth(s.updatePosition, true))
+	m.Handle("DELETE /api/positionen/{id}", s.auth(s.deletePosition, true))
+	m.Handle("POST /api/positionen/{id}/uebertragen", s.auth(s.copyCalc, true))
+
+	m.Handle("GET /api/benutzer", s.auth(s.listUsers, false))
+	m.Handle("POST /api/benutzer", s.auth(s.createUser, true))
+	m.Handle("PUT /api/benutzer/{id}", s.auth(s.updateUser, true))
+	m.Handle("POST /api/benutzer/{id}/passwort", s.auth(s.resetPassword, true))
+
+	m.Handle("/", http.FileServerFS(s.static))
+	return secHeaders(m)
+}
+
+func secHeaders(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// auth prüft die Sitzung; write=true verlangt Schreibrechte und schützt gegen fremde Seiten (CSRF).
+func (s *Server) auth(h handler, write bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie(cookieName)
+		if err != nil {
+			writeErr(w, httpErr{401, "Bitte anmelden"})
+			return
+		}
+		u, err := s.st.Session(c.Value)
+		if err != nil {
+			writeErr(w, httpErr{401, "Sitzung abgelaufen, bitte neu anmelden"})
+			return
+		}
+		if r.Method != http.MethodGet {
+			if r.Header.Get("X-Requested-With") != "fahrni" {
+				writeErr(w, forbidden("Anfrage abgelehnt"))
+				return
+			}
+			if u.MustChange && r.URL.Path != "/api/me/passwort" {
+				writeErr(w, forbidden("Bitte zuerst ein eigenes Passwort setzen"))
+				return
+			}
+		}
+		if write && !u.CanEdit() {
+			writeErr(w, forbidden("Mit deiner Rolle kannst du nur lesen"))
+			return
+		}
+		if err := h(w, r, u); err != nil {
+			writeErr(w, err)
+		}
+	})
+}
+
+func writeJSON(w http.ResponseWriter, v any) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	return json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, err error) {
+	code := 500
+	msg := "Interner Fehler, bitte erneut versuchen"
+	var he httpErr
+	switch {
+	case errors.As(err, &he):
+		code, msg = he.code, he.msg
+	case errors.Is(err, store.ErrNotFound):
+		code, msg = 404, "Nicht gefunden"
+	case errors.Is(err, store.ErrConflict):
+		code, msg = 409, "Diese Daten wurden inzwischen von jemand anderem geändert. Lade neu, um die aktuelle Version zu sehen."
+	default:
+		log.Printf("Fehler: %v", err)
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+func readJSON(r *http.Request, v any) error {
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxJSONBody)).Decode(v); err != nil {
+		return bad("Ungültige Daten: " + err.Error())
+	}
+	return nil
+}
+
+func pathID(r *http.Request) (int64, error) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		return 0, bad("ungültige ID")
+	}
+	return id, nil
+}
+
+/* ---------- Login ---------- */
+
+func clientIP(r *http.Request) string {
+	h := r.RemoteAddr
+	if i := strings.LastIndex(h, ":"); i > 0 {
+		h = h[:i]
+	}
+	return h
+}
+
+func (s *Server) tooManyFails(ip string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cut := time.Now().Add(-10 * time.Minute)
+	var keep []time.Time
+	for _, t := range s.fails[ip] {
+		if t.After(cut) {
+			keep = append(keep, t)
+		}
+	}
+	s.fails[ip] = keep
+	return len(keep) >= 8
+}
+
+func (s *Server) addFail(ip string) {
+	s.mu.Lock()
+	s.fails[ip] = append(s.fails[ip], time.Now())
+	s.mu.Unlock()
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	if s.tooManyFails(ip) {
+		writeErr(w, httpErr{429, "Zu viele Fehlversuche. Warte 10 Minuten und versuche es dann erneut."})
+		return
+	}
+	var in struct{ Username, Password string }
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	tok, u, err := s.st.Login(in.Username, in.Password, sessionTTL)
+	if err != nil {
+		s.addFail(ip)
+		writeErr(w, httpErr{401, "Benutzername oder Passwort stimmt nicht"})
+		return
+	}
+	s.st.Audit(u.ID, 0, "benutzer", u.ID, "angemeldet", ip)
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: tok, Path: "/", HttpOnly: true, Secure: s.secure,
+		SameSite: http.SameSiteStrictMode, MaxAge: int(sessionTTL.Seconds())})
+	writeJSON(w, u)
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(cookieName); err == nil {
+		s.st.Logout(c.Value)
+	}
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
+	w.WriteHeader(204)
+}
+
+func (s *Server) me(w http.ResponseWriter, r *http.Request, u store.User) error {
+	return writeJSON(w, map[string]any{"user": u, "roles": store.Roles, "statuses": store.Statuses, "defaults": calc.DefaultSettings()})
+}
+
+func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, u store.User) error {
+	var in struct{ Old, New string }
+	if err := readJSON(r, &in); err != nil {
+		return err
+	}
+	if _, _, err := s.st.Login(u.Username, in.Old, time.Minute); err != nil {
+		return bad("Das bisherige Passwort stimmt nicht")
+	}
+	if in.Old == in.New {
+		return bad("Das neue Passwort muss anders sein als das bisherige")
+	}
+	if err := s.st.SetPassword(u.ID, in.New, false); err != nil {
+		return bad(err.Error())
+	}
+	s.st.Audit(u.ID, 0, "benutzer", u.ID, "Passwort geändert", "")
+	return writeJSON(w, map[string]bool{"ok": true})
+}
+
+/* ---------- Projekte ---------- */
+
+type projectSummary struct {
+	store.Project
+	Positionen int         `json:"positionen"`
+	Typen      int         `json:"typen"`
+	Total      calc.Totals `json:"total"`
+}
+
+func (s *Server) summarize(p store.Project) (projectSummary, error) {
+	ps, err := s.st.Positions(p.ID)
+	if err != nil {
+		return projectSummary{}, err
+	}
+	typen := map[string]bool{}
+	cps := make([]calc.Position, len(ps))
+	for i, x := range ps {
+		typen[x.Typ] = true
+		cps[i] = x.Calc()
+	}
+	return projectSummary{Project: p, Positionen: len(ps), Typen: len(typen), Total: calc.Sum(cps, p.Settings)}, nil
+}
+
+func (s *Server) listProjects(w http.ResponseWriter, r *http.Request, u store.User) error {
+	ps, err := s.st.Projects(r.URL.Query().Get("archiv") == "1")
+	if err != nil {
+		return err
+	}
+	out := []projectSummary{}
+	for _, p := range ps {
+		sm, err := s.summarize(p)
+		if err != nil {
+			return err
+		}
+		out = append(out, sm)
+	}
+	return writeJSON(w, out)
+}
+
+func (s *Server) createProject(w http.ResponseWriter, r *http.Request, u store.User) error {
+	var p store.Project
+	if err := readJSON(r, &p); err != nil {
+		return err
+	}
+	p, err := s.st.CreateProject(p, u)
+	if err != nil {
+		return bad(err.Error())
+	}
+	return writeJSON(w, p)
+}
+
+func (s *Server) getProject(w http.ResponseWriter, r *http.Request, u store.User) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	p, err := s.st.Project(id)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, p)
+}
+
+func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, u store.User) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	var p store.Project
+	if err := readJSON(r, &p); err != nil {
+		return err
+	}
+	p.ID = id
+	out, err := s.st.UpdateProject(p, u)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, out)
+}
+
+func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request, u store.User) error {
+	if u.Role != "admin" {
+		return forbidden("Nur Administratoren können Projekte löschen. Archivieren geht mit jeder Schreibrolle.")
+	}
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	if err := s.st.DeleteProject(id, u); err != nil {
+		return err
+	}
+	w.WriteHeader(204)
+	return nil
+}
+
+func (s *Server) totals(w http.ResponseWriter, r *http.Request, u store.User) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	p, err := s.st.Project(id)
+	if err != nil {
+		return err
+	}
+	sm, err := s.summarize(p)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, sm)
+}
+
+func (s *Server) audit(w http.ResponseWriter, r *http.Request, u store.User) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	a, err := s.st.AuditLog(id, 300)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, a)
+}
+
+/* ---------- Positionen ---------- */
+
+func (s *Server) listPositions(w http.ResponseWriter, r *http.Request, u store.User) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	ps, err := s.st.Positions(id)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, ps)
+}
+
+func (s *Server) addPosition(w http.ResponseWriter, r *http.Request, u store.User) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	if _, err := s.st.Project(id); err != nil {
+		return err
+	}
+	var p store.Position
+	if err := readJSON(r, &p); err != nil {
+		return err
+	}
+	if _, err := s.st.AddPositions(id, []store.Position{p}, u, "von Hand erfasst"); err != nil {
+		return err
+	}
+	ps, err := s.st.Positions(id)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, ps[len(ps)-1])
+}
+
+func (s *Server) updatePosition(w http.ResponseWriter, r *http.Request, u store.User) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	var p store.Position
+	if err := readJSON(r, &p); err != nil {
+		return err
+	}
+	p.ID = id
+	out, err := s.st.UpdatePosition(p, u)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, out)
+}
+
+func (s *Server) deletePosition(w http.ResponseWriter, r *http.Request, u store.User) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	if err := s.st.DeletePosition(id, u); err != nil {
+		return err
+	}
+	w.WriteHeader(204)
+	return nil
+}
+
+func (s *Server) copyCalc(w http.ResponseWriter, r *http.Request, u store.User) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	var in struct {
+		To []int64 `json:"to"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		return err
+	}
+	n, err := s.st.CopyCalc(id, in.To, u)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, map[string]int{"count": n})
+}
+
+/* ---------- Import ---------- */
+
+func uploadFile(r *http.Request) (io.ReadCloser, string, error) {
+	r.Body = http.MaxBytesReader(nil, r.Body, maxUpload)
+	f, h, err := r.FormFile("datei")
+	if err != nil {
+		return nil, "", bad("Keine Datei erhalten (max. 64 MB)")
+	}
+	return f, h.Filename, nil
+}
+
+func (s *Server) importLV(w http.ResponseWriter, r *http.Request, u store.User) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	if _, err := s.st.Project(id); err != nil {
+		return err
+	}
+	f, name, err := uploadFile(r)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	res, err := importer.ParseLV(f)
+	if err != nil {
+		return bad(err.Error())
+	}
+	n, err := s.st.AddPositions(id, res.Positions, u, "LV-Import "+name)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, map[string]any{"count": n, "typen": res.Typen, "titel": res.Titel})
+}
+
+func (s *Server) importKalk(w http.ResponseWriter, r *http.Request, u store.User) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	p, err := s.st.Project(id)
+	if err != nil {
+		return err
+	}
+	f, name, err := uploadFile(r)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	res, err := importer.ParseKalkulation(f)
+	if err != nil {
+		return bad(err.Error())
+	}
+	existing, err := s.st.Positions(id)
+	if err != nil {
+		return err
+	}
+	upd, add := importer.Merge(existing, res.Positions)
+	for _, e := range upd {
+		if _, err := s.st.UpdatePosition(e, u); err != nil {
+			return err
+		}
+	}
+	if len(add) > 0 {
+		if _, err := s.st.AddPositions(id, add, u, "Kalkulation "+name); err != nil {
+			return err
+		}
+	}
+	// Ansätze und Konditionen aus der Datei übernehmen
+	p.Settings.Rates, p.Settings.TB, p.Settings.DB, p.Settings.Transport = res.Settings.Rates, res.Settings.TB, res.Settings.DB, res.Settings.Transport
+	p.Settings.Rabatt, p.Settings.Skonto, p.Settings.Bauabzug, p.Settings.MWST = res.Settings.Rabatt, res.Settings.Skonto, res.Settings.Bauabzug, res.Settings.MWST
+	if _, err := s.st.UpdateProject(p, u); err != nil {
+		return err
+	}
+	s.st.Audit(u.ID, id, "projekt", id, "Kalkulation übernommen", name)
+	return writeJSON(w, map[string]int{"aktualisiert": len(upd), "neu": len(add)})
+}
+
+/* ---------- Benutzer ---------- */
+
+func (s *Server) listUsers(w http.ResponseWriter, r *http.Request, u store.User) error {
+	if u.Role != "admin" {
+		return forbidden("Nur für Administratoren")
+	}
+	us, err := s.st.Users()
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, us)
+}
+
+func (s *Server) createUser(w http.ResponseWriter, r *http.Request, u store.User) error {
+	if u.Role != "admin" {
+		return forbidden("Nur für Administratoren")
+	}
+	var in struct{ Username, Name, Role, Password string }
+	if err := readJSON(r, &in); err != nil {
+		return err
+	}
+	nu, err := s.st.CreateUser(in.Username, in.Name, in.Password, in.Role, true)
+	if err != nil {
+		return bad(err.Error())
+	}
+	s.st.Audit(u.ID, 0, "benutzer", nu.ID, "angelegt", nu.Username+" ("+nu.Role+")")
+	return writeJSON(w, nu)
+}
+
+func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, u store.User) error {
+	if u.Role != "admin" {
+		return forbidden("Nur für Administratoren")
+	}
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	var in struct {
+		Name, Role string
+		Active     bool
+	}
+	if err := readJSON(r, &in); err != nil {
+		return err
+	}
+	if id == u.ID && (in.Role != "admin" || !in.Active) {
+		return bad("Du kannst dir die Administrator-Rolle nicht selbst wegnehmen")
+	}
+	if err := s.st.UpdateUser(id, in.Name, in.Role, in.Active); err != nil {
+		return bad(err.Error())
+	}
+	s.st.Audit(u.ID, 0, "benutzer", id, "geändert", in.Role)
+	return writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) resetPassword(w http.ResponseWriter, r *http.Request, u store.User) error {
+	if u.Role != "admin" {
+		return forbidden("Nur für Administratoren")
+	}
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	var in struct{ Password string }
+	if err := readJSON(r, &in); err != nil {
+		return err
+	}
+	if err := s.st.SetPassword(id, in.Password, true); err != nil {
+		return bad(err.Error())
+	}
+	s.st.Audit(u.ID, 0, "benutzer", id, "Passwort zurückgesetzt", "")
+	return writeJSON(w, map[string]bool{"ok": true})
+}

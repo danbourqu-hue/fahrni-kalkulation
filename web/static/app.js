@@ -1,0 +1,499 @@
+"use strict";
+/* Fahrni Kalkulation – Oberfläche. Ohne Frameworks, alles lokal, keine externen Anfragen. */
+
+const GROUPS = [
+  { k: "Stangenmaterial / Profile", konto: "30100 Schwermetallprofile", c: "#5b7f95" },
+  { k: "Leichtmetallbleche", konto: "30050 Leichtmetallbleche", c: "#8aa4b3" },
+  { k: "Stahl-/CNS-Bleche", konto: "30000+30010 Stahl-/CNS-Bleche", c: "#6e7a82" },
+  { k: "Systemprofile Fenster/Türen", konto: "30400 Systemprofile Fenster/Türen", c: "#0d5f7a" },
+  { k: "Pfosten-Riegel", konto: "30420 Pfosten-Riegel Alu/Stahl", c: "#3c8fa8" },
+  { k: "Befestigungsmaterial", konto: "32002 Befestigungsmaterial", c: "#9b8a6e" },
+  { k: "Beschläge / Hilfsmaterial", konto: "32004+32090 Beschläge/Hilfsmaterial", c: "#b59a5b" },
+  { k: "Elementfassade", konto: "30710 Alufluziprofile Elementfassade", c: "#4f6d5c" },
+  { k: "Oberfläche", konto: "33200+33220 Oberfläche", c: "#a57a9a" },
+  { k: "Verzinken", konto: "33210 Verzinken", c: "#8d8d8d" },
+  { k: "Fremdbauteile", konto: "30620 Fremdbauteile", c: "#7c6aa8" },
+  { k: "Glas", konto: "30200 Glas", c: "#4aa3c2" },
+  { k: "Folien/Fugen/Iso", konto: "32042+32044 Fugen/Folien/Isolationen", c: "#c27a4a" },
+  { k: "Sonnenschutz", konto: "30600 Sonnenschutz", c: "#d0a43c" },
+  { k: "Autom. Türen", konto: "30610 Autom. Türen/Tore", c: "#5a5fa8" },
+  { k: "Fremdmontage", konto: "33030 Fremdleistung Montage", c: "#a85a5a" },
+  { k: "Diverses", konto: "Diverse Leistungen", c: "#7b8a6a" }];
+const GC = Object.fromEntries(GROUPS.map(g => [g.k, g.c]));
+const LABOR = [{ k: "blech", n: "Presswerk / Blech" }, { k: "fab", n: "Fabrikation Metallbau" }, { k: "mon", n: "Montage" }, { k: "glas", n: "Glaseinsatz" }];
+const STATUS = { grobofferte: "Grobofferte", kalkulation: "Kalkulation", offeriert: "Offeriert", auftrag: "Auftrag", abgerechnet: "Abgerechnet", verloren: "Verloren" };
+const STEPS = ["grobofferte", "kalkulation", "offeriert", "auftrag", "abgerechnet"];
+const HEAD = [["besteller", "Besteller"], ["bauherr", "Bauherr"], ["eingabe", "Eingabeadresse"], ["bauleitung", "Bauführer / Bauleitung"],
+  ["architekt", "Architekt"], ["planer", "Planer"], ["bkp", "BKP-Nr."], ["bkp_text", "BKP-Beschrieb"], ["kalkulator", "Kalkulation (Sachbearbeiter)"],
+  ["verkauf", "Verkauf"], ["eingabedatum", "Eingabedatum"], ["montagebeginn", "Montagebeginn"]];
+
+const $ = s => document.querySelector(s);
+const root = $("#root");
+const chf = (v, d = 0) => new Intl.NumberFormat("de-CH", { minimumFractionDigits: d, maximumFractionDigits: d }).format(v || 0);
+const n3 = v => new Intl.NumberFormat("de-CH", { maximumFractionDigits: 3 }).format(v || 0);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const when = ts => ts ? new Date(ts).toLocaleString("de-CH", { dateStyle: "short", timeStyle: "short" }) : "";
+const shortGrp = g => { if (!g) return "Ohne Gruppe"; if (g.startsWith("Zuschläge")) return "Zuschläge"; if (g.startsWith("Diverses")) return "Diverses"; if (g.startsWith("Optionen")) return "Optionen"; if (g.includes("Schleusen")) return "Türen Schleusen DG"; if (g.startsWith("Türelemente")) return "Türelemente"; return g.split(/ aus | in |,/)[0]; };
+function ortParts(o) { const s = o || ""; const h = (s.match(/(Haus [A-Z]|Sockel [A-Z]+)/) || [])[1] || (s.includes("Dachgeschoss") ? "Dachgeschoss" : "Übrige"); const f = (s.match(/Fassade (\w+)/) || [])[1] || "–"; return { haus: h, fas: f }; }
+
+let ME = null, PROJ = null, POS = [], filt = { q: "", grp: "Alle", haus: "Alle", fas: "Alle", mode: "kacheln" };
+const canEdit = () => ME && (ME.role === "admin" || ME.role === "kalkulation");
+
+/* ---------- API ---------- */
+async function api(method, url, body, isForm) {
+  const opt = { method, headers: { "X-Requested-With": "fahrni" }, credentials: "same-origin" };
+  if (body !== undefined) { if (isForm) opt.body = body; else { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); } }
+  const r = await fetch(url, opt);
+  if (r.status === 204) return null;
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401 && url !== "/api/login") { ME = null; showLogin(data.error); throw new Error(data.error || "Bitte anmelden"); }
+  if (!r.ok) { const e = new Error(data.error || "Fehler " + r.status); e.status = r.status; throw e; }
+  return data;
+}
+let tt; function toast(m) { const t = $("#toast"); t.textContent = m; t.hidden = false; clearTimeout(tt); tt = setTimeout(() => t.hidden = true, 3800); }
+const fail = e => toast(e.message);
+
+/* ---------- Anmeldung ---------- */
+function showLogin(msg) {
+  root.innerHTML = `<div class="login"><form class="card" id="lf"><div class="brand">FAHRNI<small>Kalkulation</small></div>
+   <div class="field"><label for="lu">Benutzername</label><input id="lu" autocomplete="username" required></div>
+   <div class="field"><label for="lp">Passwort</label><input id="lp" type="password" autocomplete="current-password" required></div>
+   <div class="err" id="le">${esc(msg || "")}</div><button class="btn primary">Anmelden</button>
+   <p class="hint">Zugang nur für Mitarbeitende der Fahrni AG. Passwort vergessen? Wende dich an die Administration.</p></form></div>`;
+  $("#lu").focus();
+  $("#lf").onsubmit = async e => { e.preventDefault();
+    try { ME = await api("POST", "/api/login", { username: $("#lu").value, password: $("#lp").value }); start(); }
+    catch (err) { $("#le").textContent = err.message; } };
+}
+function showChangePw(forced) {
+  root.innerHTML = `<div class="login"><form class="card" id="pf"><div class="brand">FAHRNI<small>${forced ? "Bitte setze zuerst ein eigenes Passwort" : "Passwort ändern"}</small></div>
+   <div class="field"><label for="po">Bisheriges Passwort</label><input id="po" type="password" autocomplete="current-password" required></div>
+   <div class="field"><label for="pn">Neues Passwort (mind. 10 Zeichen)</label><input id="pn" type="password" autocomplete="new-password" minlength="10" required></div>
+   <div class="field"><label for="pn2">Neues Passwort wiederholen</label><input id="pn2" type="password" autocomplete="new-password" required></div>
+   <div class="err" id="pe"></div><div class="row"><button class="btn primary">Passwort speichern</button>${forced ? "" : `<a class="btn" href="#/projekte">Abbrechen</a>`}</div></form></div>`;
+  $("#pf").onsubmit = async e => { e.preventDefault();
+    if ($("#pn").value !== $("#pn2").value) { $("#pe").textContent = "Die beiden neuen Passwörter sind nicht gleich."; return; }
+    try { await api("POST", "/api/me/passwort", { old: $("#po").value, new: $("#pn").value }); ME.must_change = false; toast("Passwort geändert."); location.hash = "#/projekte"; start(); }
+    catch (err) { $("#pe").textContent = err.message; } };
+}
+
+/* ---------- Gerüst ---------- */
+function shell(active) {
+  const p = PROJ;
+  const pl = p ? [["positionen", "01", "Positionen"], ["erfassung", "02", "Positionserfassung"], ["abschluss", "03", "Abschluss & Budget"], ["ansaetze", "04", "Ansätze"], ["kopfdaten", "05", "Kopfdaten"], ["protokoll", "06", "Protokoll"]] : [];
+  root.innerHTML = `<div class="app"><nav class="side" aria-label="Navigation"><div class="brand">FAHRNI<small>Kalkulation</small></div>
+   <div class="navlist"><a href="#/projekte" aria-current="${active === "projekte" ? "page" : "false"}"><span class="step">00</span>Projekte</a>
+   ${pl.length ? `<div class="sep"></div>` + pl.map(([k, s, n]) => `<a href="#/p/${p.id}/${k}" aria-current="${active === k ? "page" : "false"}"><span class="step">${s}</span>${n}</a>`).join("") : ""}
+   ${ME.role === "admin" ? `<div class="sep"></div><a href="#/benutzer" aria-current="${active === "benutzer" ? "page" : "false"}"><span class="step">⚙</span>Benutzer</a>` : ""}</div>
+   <div class="foot">${esc(ME.name)} · ${esc({ admin: "Administrator", kalkulation: "Kalkulation", verkauf: "Verkauf (lesen)" }[ME.role])}<br>
+   <a href="#/passwort">Passwort ändern</a> · <a href="#" id="logout">Abmelden</a></div></nav>
+   <main><div class="wrap" id="view"></div></main></div>`;
+  $("#logout").onclick = async e => { e.preventDefault(); await api("POST", "/api/logout").catch(() => { }); ME = null; showLogin(); };
+  return $("#view");
+}
+function projHeader(right) {
+  const p = PROJ, h = p.head || {};
+  const idx = STEPS.indexOf(p.status);
+  return `<div class="spread"><div><div class="crumbs"><a href="#/projekte">Projekte</a> / ${esc(p.kalk_nr || "ohne Nr.")}</div>
+   <h1>${esc(p.name)}</h1><div class="muted">${esc([p.ort, h.bauherr && "Bauherr " + h.bauherr, h.bkp && "BKP " + h.bkp + " " + (h.bkp_text || "")].filter(Boolean).join(" · "))}</div>
+   <div class="stepper" aria-label="Projektstand">${STEPS.map((s, i) => `<span class="${i < idx ? "done" : i === idx ? "now" : ""}">${STATUS[s]}</span>`).join("")}${p.status === "verloren" ? `<span class="now">Verloren</span>` : ""}</div></div>${right || ""}</div>`;
+}
+const S = () => PROJ.settings;
+function calcP(p) { return Calc.calc(p, S()); }
+function totals() {
+  let br = 0, m2 = 0, stk = 0, hrs = { blech: 0, fab: 0, mon: 0, glas: 0 };
+  POS.forEach(p => { const c = calcP(p), q = +p.stk || 0; br += c.gp; m2 += c.m2; stk += q; for (const k in hrs) hrs[k] += (c.hrs[k] || 0) * q; });
+  return { br, m2, stk, hrs };
+}
+function typen(list) { const m = new Map(); list.forEach(p => { const k = p.typ || "ohne Typ"; if (!m.has(k)) m.set(k, { typ: k, title: p.typtitle, grp: shortGrp(p.grp), items: [] }); m.get(k).items.push(p); }); return [...m.values()]; }
+function elevation(text, typtitle) {
+  const t = ((typtitle || "") + " " + (text || "")).toLowerCase(); let n = +(t.match(/(\d)-feldrig/) || [])[1] || (t.includes("tür") ? 2 : 1);
+  const door = t.includes("tür"), slide = t.includes("schiebe"), w = 50, h = 50, fw = w / n;
+  let s = `<svg width="${w}" height="${h}" viewBox="-2 -2 ${w + 4} ${h + 4}" aria-hidden="true"><rect x="0" y="0" width="${w}" height="${h}" fill="none" stroke="var(--muted)" stroke-width="2"/>`;
+  for (let i = 1; i < n; i++) s += `<line x1="${i * fw}" y1="0" x2="${i * fw}" y2="${h}" stroke="var(--muted)" stroke-width="1.5"/>`;
+  if (door) s += `<path d="M3 ${h} L${fw - 3} ${h / 2} L3 3" fill="none" stroke="var(--accent)" stroke-width="1.2"/>`;
+  else if (slide) s += `<path d="M${fw * .25} ${h / 2} h${fw * .5} m-5 -4 l5 4 l-5 4" fill="none" stroke="var(--accent)" stroke-width="1.4"/>`;
+  else if (/lüftung|rwa|dreh/.test(t)) s += `<path d="M${w - fw + 3} 3 L${w - 3} ${h / 2} L${w - fw + 3} ${h - 3}" fill="none" stroke="var(--accent)" stroke-width="1.2"/>`;
+  return s + "</svg>";
+}
+
+/* ---------- Projekte ---------- */
+async function vProjekte() {
+  PROJ = null; const V = shell("projekte");
+  V.innerHTML = `<p class="muted">Lade Projekte …</p>`;
+  const archiv = sessionStorage.getItem("archiv") === "1";
+  const list = await api("GET", "/api/projekte" + (archiv ? "?archiv=1" : ""));
+  let q = "", st = "Alle";
+  V.innerHTML = `<div class="spread"><div><div class="eyebrow">Übersicht</div><h1>Projekte</h1></div>${canEdit() ? `<button class="btn primary" id="newp">+ Neues Projekt</button>` : ""}</div>
+   <div class="filters"><input type="search" id="pq" placeholder="Projekt, Ort, Bauherr oder Kalk-Nr. suchen" aria-label="Projekte suchen">
+   <div class="chips" id="stc">${["Alle", ...STEPS, "verloren"].map(s => `<button class="chip" data-s="${s}" aria-pressed="${s === "Alle"}">${s === "Alle" ? "Alle" : STATUS[s]}</button>`).join("")}</div>
+   <label class="hint"><input type="checkbox" id="arch" ${archiv ? "checked" : ""}> Archivierte zeigen</label></div><div class="proj" id="pl"></div>`;
+  const draw = () => {
+    const L = list.filter(p => (st === "Alle" || p.status === st) && (!q || (p.name + " " + p.ort + " " + p.kalk_nr + " " + JSON.stringify(p.head)).toLowerCase().includes(q)));
+    $("#pl").innerHTML = L.length ? L.map(p => `<a class="tile" href="#/p/${p.id}/positionen" style="text-decoration:none;color:inherit">
+      <div class="spread"><span class="pill ${p.status === "auftrag" || p.status === "abgerechnet" ? "good" : p.status === "verloren" ? "bad" : "acc"}">${STATUS[p.status]}</span>${p.archived ? `<span class="pill">Archiv</span>` : ""}<span class="mono muted">${esc(p.kalk_nr)}</span></div>
+      <div><h2>${esc(p.name)}</h2><div class="muted">${esc([p.ort, (p.head || {}).bauherr].filter(Boolean).join(" · "))}</div></div>
+      <div class="stats"><div><b>${p.positionen}</b><span>Positionen</span></div><div><b>${p.typen}</b><span>Typen</span></div><div><b>${chf(p.total.flaeche)}</b><span>m²</span></div></div>
+      <div class="spread"><span class="total">CHF ${chf(p.total.netto)}</span>${p.positionen ? `<span class="pill ${p.total.db_chf < 0 ? "bad" : "good"}">DB ${p.total.db_pct.toFixed(1)}%</span>` : ""}</div>
+      <span class="hint">Zuletzt geändert ${when(p.updated_at)}${p.updated_by ? " von " + esc(p.updated_by) : ""}</span></a>`).join("")
+      : `<div class="card empty muted">${list.length ? "Kein Projekt passt zum Filter." : "Noch keine Projekte. Lege das erste Projekt an und importiere danach das LV."}</div>`;
+  };
+  $("#pq").oninput = e => { q = e.target.value.toLowerCase(); draw(); };
+  V.querySelectorAll("[data-s]").forEach(b => b.onclick = () => { st = b.dataset.s; V.querySelectorAll("[data-s]").forEach(x => x.setAttribute("aria-pressed", x === b)); draw(); });
+  $("#arch").onchange = e => { sessionStorage.setItem("archiv", e.target.checked ? "1" : "0"); vProjekte(); };
+  if ($("#newp")) $("#newp").onclick = newProject;
+  draw();
+}
+function newProject() {
+  const d = $("#dlg");
+  d.innerHTML = `<form method="dialog" id="npf" style="display:flex;flex-direction:column;gap:14px"><h2>Neues Projekt</h2>
+   <div class="fields"><div class="field wide"><label for="np-name">Projekt / Objekt</label><input id="np-name" required placeholder="z. B. Neubau Wohnüberbauung Musterstrasse"></div>
+   <div class="field"><label for="np-nr">Kalk-Nr.</label><input id="np-nr"></div><div class="field"><label for="np-ort">Ort</label><input id="np-ort"></div>
+   <div class="field"><label for="np-bh">Bauherr</label><input id="np-bh"></div><div class="field"><label for="np-bkp">BKP-Nr.</label><input id="np-bkp" placeholder="221.4"></div>
+   <div class="field"><label for="np-st">Status</label><select id="np-st"><option value="grobofferte">Grobofferte</option><option value="kalkulation" selected>Kalkulation</option></select></div></div>
+   <p class="hint">Ansätze (Stundensätze, TB, DB) werden mit den Standardwerten vorbelegt und lassen sich im Projekt anpassen.</p>
+   <div class="err" id="np-e"></div><div class="row"><button class="btn primary" value="ok">Projekt anlegen</button><button class="btn" value="cancel" formnovalidate>Abbrechen</button></div></form>`;
+  d.showModal();
+  $("#npf").onsubmit = async e => {
+    if (e.submitter && e.submitter.value === "cancel") return;
+    e.preventDefault();
+    try {
+      const p = await api("POST", "/api/projekte", { name: $("#np-name").value, kalk_nr: $("#np-nr").value, ort: $("#np-ort").value, status: $("#np-st").value, head: { bauherr: $("#np-bh").value, bkp: $("#np-bkp").value } });
+      d.close(); location.hash = `#/p/${p.id}/positionen`;
+    } catch (err) { $("#np-e").textContent = err.message; }
+  };
+}
+
+/* ---------- Positionen ---------- */
+function kpis() {
+  const T = totals(), h = Object.values(T.hrs).reduce((a, b) => a + b, 0);
+  return `<div class="kpis"><div class="kpi"><span class="eyebrow">Brutto exkl. MWST</span><span class="v">${chf(T.br)}</span><span class="s">${POS.length} Positionen · ${chf(T.stk)} Stk.</span></div>
+   <div class="kpi"><span class="eyebrow">Fläche</span><span class="v">${chf(T.m2)} m²</span><span class="s">${T.m2 ? "Ø " + chf(T.br / T.m2) + " CHF/m² brutto" : "–"}</span></div>
+   <div class="kpi"><span class="eyebrow">Stunden intern</span><span class="v">${chf(h)} h</span><span class="s">Fabrikation ${chf(T.hrs.fab)} h · Montage ${chf(T.hrs.mon)} h</span></div>
+   <div class="kpi" id="kpi-db"><span class="eyebrow">Deckungsbeitrag effektiv</span><span class="v">…</span><span class="s">nach Abzügen</span></div></div>`;
+}
+async function loadDB() {
+  try { const t = await api("GET", `/api/projekte/${PROJ.id}/total`); const k = $("#kpi-db"); if (!k) return;
+    k.classList.toggle("bad", t.total.db_chf < 0);
+    k.innerHTML = `<span class="eyebrow">Deckungsbeitrag effektiv</span><span class="v">${chf(t.total.db_chf)}</span><span class="s">${t.total.db_pct.toFixed(1)}% vom Netto ${chf(t.total.netto)} (kalk. ${S().db}%)</span>`;
+  } catch (e) { }
+}
+function vPositionen() {
+  const V = shell("positionen");
+  const grps = ["Alle", ...new Set(POS.map(p => shortGrp(p.grp)))];
+  const hs = ["Alle", ...[...new Set(POS.map(p => ortParts(p.ort).haus))].sort()];
+  V.innerHTML = projHeader(canEdit() ? `<div class="row"><button class="btn" id="impLV">LV importieren</button><button class="btn" id="impK">Excel-Kalkulation übernehmen</button><button class="btn primary" id="addP">+ Position</button>
+    <input type="file" id="fLV" accept=".xlsx,.xls" hidden><input type="file" id="fK" accept=".xlsm,.xlsx" hidden></div>` : "") + kpis() + (POS.length ? `
+   <div class="card" style="display:flex;flex-direction:column;gap:12px"><div class="filters">
+    <input type="search" id="q" placeholder="Suche: Pos., Typ, Beschrieb, Haus …" value="${esc(filt.q)}" aria-label="Positionen suchen">
+    <select id="fh" aria-label="Haus">${hs.map(h => `<option ${h === filt.haus ? "selected" : ""}>${esc(h)}</option>`).join("")}</select>
+    <select id="ff" aria-label="Fassade">${["Alle", "Nord", "Ost", "Süd", "West"].map(h => `<option value="${h}" ${h === filt.fas ? "selected" : ""}>${h === "Alle" ? "Alle Fassaden" : h}</option>`).join("")}</select>
+    <div class="seg" role="group" aria-label="Ansicht"><button data-m="kacheln" aria-pressed="${filt.mode === "kacheln"}">Kacheln</button><button data-m="liste" aria-pressed="${filt.mode === "liste"}">Liste</button></div></div>
+    <div class="chips">${grps.map(g => `<button class="chip" data-g="${esc(g)}" aria-pressed="${g === filt.grp}">${esc(g)}</button>`).join("")}</div></div><div id="res"></div>`
+    : `<div class="card empty"><h3>Noch keine Positionen</h3><p class="muted">Importiere das Leistungsverzeichnis des Kunden (Excel) oder übernimm eine bestehende Excel-Kalkulation.</p></div>`);
+  loadDB();
+  if (canEdit()) {
+    $("#impLV").onclick = () => $("#fLV").click(); $("#impK").onclick = () => $("#fK").click();
+    $("#fLV").onchange = e => upload(e.target, "lv"); $("#fK").onchange = e => upload(e.target, "kalkulation");
+    $("#addP").onclick = async () => { try { const p = await api("POST", `/api/projekte/${PROJ.id}/positionen`, { pos: "", typ: "NEU", typtitle: "Neue Position", text: "Neue Position", stk: 1, tb: 1, lines: [], labor: [] }); location.hash = `#/p/${PROJ.id}/erfassung/${p.id}`; } catch (e) { fail(e); } };
+  }
+  if (!POS.length) return;
+  $("#q").oninput = e => { filt.q = e.target.value; res(); };
+  $("#fh").onchange = e => { filt.haus = e.target.value; res(); };
+  $("#ff").onchange = e => { filt.fas = e.target.value; res(); };
+  V.querySelectorAll("[data-m]").forEach(b => b.onclick = () => { filt.mode = b.dataset.m; vPositionen(); });
+  V.querySelectorAll("[data-g]").forEach(b => b.onclick = () => { filt.grp = b.dataset.g; V.querySelectorAll("[data-g]").forEach(x => x.setAttribute("aria-pressed", x === b)); res(); });
+  res();
+  function filtered() { const q = filt.q.trim().toLowerCase(); return POS.filter(p => { const o = ortParts(p.ort);
+    return (filt.grp === "Alle" || shortGrp(p.grp) === filt.grp) && (filt.haus === "Alle" || o.haus === filt.haus) && (filt.fas === "Alle" || o.fas === filt.fas)
+      && (!q || (p.pos + " " + p.typ + " " + p.typtitle + " " + p.text + " " + p.ort).toLowerCase().includes(q)); }); }
+  function res() {
+    const L = filtered(), R = $("#res");
+    if (!L.length) { R.innerHTML = `<div class="card muted">Keine Positionen für diesen Filter.</div>`; return; }
+    if (filt.mode === "liste") {
+      R.innerHTML = `<div class="tbl-wrap"><table><thead><tr><th>Pos.</th><th>Typ</th><th>Beschrieb</th><th>Ort</th><th class="n">B × H m</th><th class="n">Stk.</th><th class="n">m²</th><th class="n">EP CHF</th><th class="n">CHF/m²</th><th class="n">GP CHF</th></tr></thead><tbody>${
+        L.map(p => { const c = calcP(p); return `<tr class="click" data-id="${p.id}"><td class="mono">${esc(p.pos)}</td><td><b>${esc(p.typ)}</b></td><td>${esc(p.text)}</td><td class="muted">${esc(p.ort)}</td><td class="n">${p.b && p.h ? n3(p.b) + " × " + n3(p.h) : "–"}</td><td class="n">${n3(p.stk)}</td><td class="n">${c.m2 ? chf(c.m2, 1) : "–"}</td><td class="n">${chf(c.ep)}</td><td class="n">${c.area ? chf(c.ep / c.area) : "–"}</td><td class="n">${chf(c.gp)}</td></tr>`; }).join("")
+      }</tbody><tfoot><tr><td colspan="5">${L.length} Positionen</td><td class="n">${chf(L.reduce((a, p) => a + (+p.stk || 0), 0))}</td><td class="n">${chf(L.reduce((a, p) => a + calcP(p).m2, 0), 1)}</td><td></td><td></td><td class="n">${chf(L.reduce((a, p) => a + calcP(p).gp, 0))}</td></tr></tfoot></table></div>`;
+      R.querySelectorAll("tr[data-id]").forEach(tr => tr.onclick = () => location.hash = `#/p/${PROJ.id}/erfassung/${tr.dataset.id}`);
+      return;
+    }
+    R.innerHTML = `<div class="tiles">${typen(L).map(t => { const cs = t.items.map(calcP); const gp = cs.reduce((a, c) => a + c.gp, 0), stk = t.items.reduce((a, p) => a + (+p.stk || 0), 0), m2 = cs.reduce((a, c) => a + c.m2, 0);
+      const eps = cs.map(c => c.ep), mn = Math.min(...eps), mx = Math.max(...eps), leer = t.items.filter(p => !p.lines.length && !p.labor.length && p.pauschal == null).length;
+      return `<a class="tile" href="#/p/${PROJ.id}/erfassung/${t.items[0].id}" style="text-decoration:none;color:inherit"><div class="top"><div class="elev">${elevation(t.items[0].text, t.title)}</div><div style="min-width:0"><div class="code">${esc(t.typ)}</div><div class="title">${esc(t.title)}</div></div></div>
+       <div class="row"><span class="pill">${esc(t.grp)}</span>${stk === 0 ? `<span class="pill warn">nicht im Total</span>` : ""}${leer ? `<span class="pill warn">${leer} offen</span>` : `<span class="pill good">kalkuliert</span>`}</div>
+       <div class="stats"><div><b>${t.items.length}</b><span>Pos.</span></div><div><b>${n3(stk)}</b><span>Stk.</span></div><div><b>${m2 ? chf(m2) : "–"}</b><span>m²</span></div></div>
+       <div class="spread"><span class="total">CHF ${chf(gp)}</span><span class="mono muted" style="font-size:.78rem">EP ${mn === mx ? chf(mn) : chf(mn) + "–" + chf(mx)}</span></div></a>`; }).join("")}</div>`;
+  }
+}
+async function upload(input, kind) {
+  const f = input.files[0]; if (!f) return; const fd = new FormData(); fd.append("datei", f);
+  toast(`«${f.name}» wird eingelesen …`);
+  try {
+    const r = await api("POST", `/api/projekte/${PROJ.id}/import/${kind}`, fd, true);
+    toast(kind === "lv" ? `LV eingelesen: ${r.count} Positionen in ${r.typen} Typen.` : `Kalkulation übernommen: ${r.aktualisiert} Positionen ergänzt, ${r.neu} neu angelegt.`);
+    await loadProject(PROJ.id); vPositionen();
+  } catch (e) { fail(e); } finally { input.value = ""; }
+}
+
+/* ---------- Positionserfassung ---------- */
+let saveTimer = null, dirty = false, EDIT = null;
+function vErfassung(posId) {
+  const V = shell("erfassung");
+  if (!POS.length) { V.innerHTML = projHeader() + `<div class="card empty muted">Noch keine Positionen. Importiere zuerst das LV unter «Positionen».</div>`; return; }
+  const p = POS.find(x => x.id === +posId) || POS[0];
+  EDIT = p;
+  const sib = POS.filter(x => x.typ === p.typ), ro = !canEdit(), dis = ro ? "disabled" : "";
+  const gOpts = sel => GROUPS.map(g => `<option ${g.k === sel ? "selected" : ""}>${g.k}</option>`).join("") + (GC[sel] ? "" : `<option selected>${esc(sel)}</option>`);
+  const lOpts = sel => LABOR.map(g => `<option value="${g.k}" ${g.k === sel ? "selected" : ""}>${g.n}</option>`).join("");
+  const same = sib.filter(s => s.id !== p.id && s.b === p.b && s.h === p.h);
+  const idx = POS.indexOf(p);
+  V.innerHTML = `
+   <div class="spread"><div><div class="crumbs"><a href="#/projekte">Projekte</a> / <a href="#/p/${PROJ.id}/positionen">${esc(PROJ.name)}</a></div>
+    <h1>${esc(p.typ)} · Pos. ${esc(p.pos)}</h1><div class="muted">${esc(p.typtitle)}</div></div>
+    <div class="row"><span class="saved" id="saved">${p.updated_by ? "Gespeichert " + when(p.updated_at) + " von " + esc(p.updated_by) : ""}</span>
+    <a class="btn" href="#/p/${PROJ.id}/erfassung/${POS[Math.max(0, idx - 1)].id}">← Vorherige</a><a class="btn" href="#/p/${PROJ.id}/erfassung/${POS[Math.min(POS.length - 1, idx + 1)].id}">Nächste →</a></div></div>
+   <div><div class="eyebrow" style="margin-bottom:6px">${sib.length} Positionen vom Typ ${esc(p.typ)}</div><div class="poslist">${sib.map(s => `<a class="btn small" style="text-decoration:none;${s.id === p.id ? "border-color:var(--accent);background:var(--accent-soft)" : ""}" href="#/p/${PROJ.id}/erfassung/${s.id}"><b class="mono">${esc(s.pos)}</b> ${esc(s.ort || "–")} · ${n3(s.stk)} Stk.</a>`).join("")}</div></div>
+   <div id="conflict"></div>
+   <div class="erf"><div style="display:flex;flex-direction:column;gap:16px;min-width:0">
+    <section class="card"><div class="sec-h"><h3>Grunddaten</h3>${ro ? `<span class="pill">nur lesen</span>` : ""}</div><div class="fields">
+     <div class="field"><label for="f-pos">Pos.</label><input id="f-pos" value="${esc(p.pos)}" ${dis}></div>
+     <div class="field"><label for="f-typ">Typ</label><input id="f-typ" value="${esc(p.typ)}" ${dis}></div>
+     <div class="field wide"><label for="f-typtitle">Typ-Bezeichnung</label><input id="f-typtitle" value="${esc(p.typtitle)}" ${dis}></div>
+     <div class="field wide"><label for="f-text">Beschrieb</label><input id="f-text" value="${esc(p.text)}" ${dis}></div>
+     <div class="field"><label for="f-b">Breite m</label><input class="n" id="f-b" type="number" step="0.005" value="${p.b ?? ""}" ${dis}></div>
+     <div class="field"><label for="f-h">Höhe m</label><input class="n" id="f-h" type="number" step="0.005" value="${p.h ?? ""}" ${dis}></div>
+     <div class="field"><label for="f-stk">Stück</label><input class="n" id="f-stk" type="number" step="1" value="${p.stk}" ${dis}></div>
+     <div class="field"><label>Fläche / Umfang</label><div class="ro" id="f-area"></div></div>
+     <div class="field"><label for="f-tb">TB/AVOR-Stufe</label><select id="f-tb" ${dis}>${[1, 2, 3].map(k => `<option value="${k}" ${+p.tb === k ? "selected" : ""}>Stufe ${k} · ${S().tb[k]}%</option>`).join("")}</select></div>
+     <div class="field"><label for="f-pau">Fixer Nettopreis</label><input class="n" id="f-pau" type="number" step="any" placeholder="leer = kalkuliert" value="${p.pauschal ?? ""}" ${dis}></div>
+     <div class="field wide"><label for="f-ort">Ort / Bemerkung</label><input id="f-ort" value="${esc(p.ort)}" ${dis}></div></div></section>
+    <section class="card"><div class="sec-h"><h3>Material &amp; Fremdleistungen</h3>${ro ? "" : `<button class="btn small" id="addL">+ Zeile</button>`}</div>
+     <div class="tbl-wrap"><table><thead><tr><th>Gruppe</th><th>Bezeichnung</th><th class="n">Menge</th><th class="n">EP CHF</th><th class="n">Faktor</th><th class="n">Total</th><th></th></tr></thead><tbody>${
+      p.lines.map((l, i) => `<tr><td><span class="gdot" style="background:${GC[l.g] || "#888"}"></span><select data-l="${i}" data-f="g" aria-label="Gruppe" style="width:auto;max-width:190px" ${dis}>${gOpts(l.g)}</select></td>
+       <td><input data-l="${i}" data-f="t" value="${esc(l.t)}" aria-label="Bezeichnung" ${dis}></td><td><input class="n" data-l="${i}" data-f="m" value="${l.m}" aria-label="Menge" title="Zahl, oder =m2 bzw. =U für Fläche/Umfang" ${dis}></td>
+       <td><input class="n" data-l="${i}" data-f="ep" type="number" step="any" value="${l.ep}" aria-label="Einzelpreis" ${dis}></td><td><input class="n" data-l="${i}" data-f="f" type="number" step="any" value="${l.f}" aria-label="Faktor" style="min-width:50px" ${dis}></td>
+       <td class="n" data-tot="${i}"></td><td>${ro ? "" : `<button class="btn ghost small" data-dl="${i}" aria-label="Zeile löschen">✕</button>`}</td></tr>`).join("") || `<tr><td colspan="7" class="muted">Noch kein Material erfasst.</td></tr>`
+     }</tbody><tfoot><tr><td colspan="5">Material total</td><td class="n" id="tmat"></td><td></td></tr></tfoot></table></div>
+     <p class="hint">Menge «=m2» übernimmt die Fläche B × H, «=U» den Umfang 2 × (B + H). Gruppen entsprechen den Budget-Konten.</p></section>
+    <section class="card"><div class="sec-h"><h3>Arbeit</h3>${ro ? "" : `<button class="btn small" id="addA">+ Zeile</button>`}</div>
+     <div class="tbl-wrap"><table><thead><tr><th>Bereich</th><th>Tätigkeit</th><th class="n">Stk.</th><th class="n">Std./Stk.</th><th class="n">Stk.</th><th class="n">Min./Stk.</th><th class="n">Stunden</th><th></th></tr></thead><tbody>${
+      p.labor.map((x, i) => `<tr><td><select data-a="${i}" data-f="k" aria-label="Bereich" style="width:auto" ${dis}>${lOpts(x.k)}</select></td><td><input data-a="${i}" data-f="t" value="${esc(x.t)}" aria-label="Tätigkeit" ${dis}></td>
+       <td><input class="n" data-a="${i}" data-f="stk" type="number" step="any" value="${x.stk}" aria-label="Stück für Stunden" ${dis}></td><td><input class="n" data-a="${i}" data-f="std" type="number" step="any" value="${x.std}" aria-label="Stunden pro Stück" ${dis}></td>
+       <td><input class="n" data-a="${i}" data-f="stk2" type="number" step="any" value="${x.stk2}" aria-label="Stück für Minuten" ${dis}></td><td><input class="n" data-a="${i}" data-f="min" type="number" step="any" value="${x.min}" aria-label="Minuten pro Stück" ${dis}></td>
+       <td class="n" data-h="${i}"></td><td>${ro ? "" : `<button class="btn ghost small" data-da="${i}" aria-label="Zeile löschen">✕</button>`}</td></tr>`).join("") || `<tr><td colspan="8" class="muted">Noch keine Arbeit erfasst.</td></tr>`
+     }</tbody></table></div></section>
+    ${ro ? "" : `<div class="row"><button class="btn" id="delP" style="color:var(--bad)">Position löschen</button></div>`}
+   </div>
+   <aside class="aside"><div class="card" id="wf"></div>
+    ${ro ? "" : `<div class="card"><h3 style="margin-bottom:8px">Auf andere Positionen übertragen</h3><p class="hint" style="margin:0 0 10px">Material, Arbeit und TB-Stufe dieser Position auf Positionen vom gleichen Typ kopieren.</p>
+     <div style="display:flex;flex-direction:column;gap:8px"><button class="btn" id="copySame" ${same.length ? "" : "disabled"}>Auf ${same.length} mit gleichen Massen</button>
+     <button class="btn" id="copyAll" ${sib.length > 1 ? "" : "disabled"}>Auf alle ${sib.length - 1} weiteren vom Typ ${esc(p.typ)}</button></div></div>`}</aside></div>`;
+  if (ro) { upd(); return; }
+  const bind = (id, k, num) => $("#" + id).oninput = e => { p[k] = num ? (e.target.value === "" ? null : +e.target.value) : e.target.value; if (k === "stk" && p.stk == null) p.stk = 0; changed(); };
+  bind("f-pos", "pos"); bind("f-typ", "typ"); bind("f-typtitle", "typtitle"); bind("f-text", "text"); bind("f-b", "b", 1); bind("f-h", "h", 1); bind("f-stk", "stk", 1); bind("f-ort", "ort"); bind("f-pau", "pauschal", 1);
+  $("#f-tb").onchange = e => { p.tb = +e.target.value; changed(); };
+  V.querySelectorAll("[data-l]").forEach(el => el.oninput = el.onchange = () => { const l = p.lines[+el.dataset.l], f = el.dataset.f;
+    if (f === "g") { l.g = el.value; el.previousElementSibling.style.background = GC[el.value]; }
+    else if (f === "t") l.t = el.value;
+    else if (f === "m") l.m = qty(el.value, p);
+    else l[f] = +el.value;
+    changed(); });
+  V.querySelectorAll("[data-a]").forEach(el => el.oninput = el.onchange = () => { const x = p.labor[+el.dataset.a], f = el.dataset.f; x[f] = (f === "k" || f === "t") ? el.value : +el.value; changed(); });
+  V.querySelectorAll("[data-dl]").forEach(b => b.onclick = () => { p.lines.splice(+b.dataset.dl, 1); save(p, true); });
+  V.querySelectorAll("[data-da]").forEach(b => b.onclick = () => { p.labor.splice(+b.dataset.da, 1); save(p, true); });
+  $("#addL").onclick = () => { p.lines.push({ g: "Glas", t: "", m: 1, ep: 0, f: 1 }); save(p, true); };
+  $("#addA").onclick = () => { p.labor.push({ k: "fab", t: "", stk: 1, std: 0, stk2: 0, min: 0 }); save(p, true); };
+  $("#delP").onclick = () => confirmDlg(`Position ${p.pos} «${p.text}» löschen?`, "Position löschen", async () => {
+    try { await api("DELETE", `/api/positionen/${p.id}`); await loadProject(PROJ.id); location.hash = `#/p/${PROJ.id}/positionen`; } catch (e) { fail(e); } });
+  const copy = async to => { if (dirty) await save(p); try { const r = await api("POST", `/api/positionen/${p.id}/uebertragen`, { to: to.map(s => s.id) }); toast(`Kalkulation auf ${r.count} Positionen übertragen.`); await loadProject(PROJ.id); vErfassung(p.id); } catch (e) { fail(e); } };
+  $("#copySame").onclick = () => copy(same);
+  $("#copyAll").onclick = () => confirmDlg(`Kalkulation von Pos. ${p.pos} auf alle ${sib.length - 1} weiteren Positionen vom Typ ${p.typ} übertragen? Auch Positionen mit anderen Massen werden überschrieben.`, "Übertragen", () => copy(sib.filter(s => s.id !== p.id)));
+  upd();
+  function changed() { dirty = true; const s = $("#saved"); s.textContent = "Ungespeicherte Änderungen …"; s.classList.add("dirty"); upd(); clearTimeout(saveTimer); saveTimer = setTimeout(() => save(p), 900); }
+  function upd() {
+    const c = calcP(p);
+    $("#f-area").textContent = c.area ? `${chf(c.area, 2)} m² · U ${chf(2 * (p.b + p.h), 2)} m` : "–";
+    p.lines.forEach((l, i) => { const td = V.querySelector(`[data-tot="${i}"]`); if (td) td.textContent = chf(l.m * l.ep * l.f, 2); });
+    p.labor.forEach((x, i) => { const td = V.querySelector(`[data-h="${i}"]`); if (td) td.textContent = n3((+x.stk || 0) * (+x.std || 0) + (+x.stk2 || 0) * (+x.min || 0) / 60); });
+    $("#tmat").textContent = chf(c.mat, 2);
+    const byG = {}; p.lines.forEach(l => byG[l.g] = (byG[l.g] || 0) + l.m * l.ep * l.f);
+    const segs = Object.entries(byG).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]), tot = c.hk || 1;
+    const ref = p.ep_ref != null ? (Math.abs(c.ep - p.ep_ref) < 1 ? `<span class="pill good">✓ wie Excel</span>` : `<span class="pill warn">Excel ${chf(p.ep_ref)}</span>`) : "";
+    $("#wf").innerHTML = `<div class="spread" style="margin-bottom:8px"><h3>Preisaufbau</h3>${p.pauschal != null ? `<span class="pill">Fixpreis</span>` : ref}</div>
+     <div class="bar" aria-hidden="true">${segs.map(([g, v]) => `<i style="width:${v / tot * 100}%;background:${GC[g] || "#888"}"></i>`).join("")}<i style="width:${c.lab / tot * 100}%;background:var(--fg)"></i></div>
+     <div class="legend" style="margin:8px 0 10px">${segs.slice(0, 5).map(([g]) => `<span><span class="gdot" style="background:${GC[g] || "#888"}"></span>${esc(g)}</span>`).join("")}<span><span class="gdot" style="background:var(--fg)"></span>Arbeit</span></div>
+     <div class="wf"><div class="l"><span>Material &amp; Fremdleistungen</span><span>${chf(c.mat, 2)}</span></div>
+      ${LABOR.filter(l => c.hrs[l.k] > 0).map(l => `<div class="l ind"><span>${l.n} ${n3(c.hrs[l.k])} h × ${S().rates[l.k]}</span><span>${chf(c.hrs[l.k] * S().rates[l.k], 2)}</span></div>`).join("")}
+      <div class="l"><span>Arbeit intern</span><span>${chf(c.lab, 2)}</span></div><div class="l sub"><span>Herstellkosten direkt</span><span>${chf(c.hk, 2)}</span></div>
+      <div class="l ind"><span>+ Transport / Kran ${S().transport}%</span><span>${chf(c.tr, 2)}</span></div><div class="l ind"><span>+ TB/AVOR Stufe ${p.tb} · ${S().tb[p.tb]}%</span><span>${chf(c.tb, 2)}</span></div>
+      <div class="l sub"><span>Selbstkosten</span><span>${chf(c.sk, 2)}</span></div><div class="l ind"><span>+ Deckungsbeitrag ${S().db}%</span><span>${chf(c.db, 2)}</span></div>
+      <div class="ep"><span class="muted">EP pro Stück</span><b>${chf(c.ep)}</b></div><div class="l"><span>CHF / m²</span><span>${c.area ? chf(c.ep / c.area, 2) : "–"}</span></div>
+      <div class="l sub"><span>GP · ${n3(p.stk)} Stk.</span><span>${chf(c.gp)}</span></div></div>${p.pauschal != null ? `<p class="hint">Fixer Nettopreis: ohne Transport, TB und DB.</p>` : ""}`;
+  }
+}
+function qty(v, p) { const s = String(v).trim().toLowerCase();
+  if (s === "=m2") return p.b && p.h ? +(p.b * p.h).toFixed(4) : 0;
+  if (s === "=u") return p.b && p.h ? +(2 * (p.b + p.h)).toFixed(4) : 0;
+  return +s.replace(",", ".") || 0; }
+async function save(p, rerender) {
+  clearTimeout(saveTimer);
+  try {
+    const out = await api("PUT", `/api/positionen/${p.id}`, p);
+    Object.assign(p, out); dirty = false;
+    const s = $("#saved"); if (s) { s.textContent = "Gespeichert " + when(out.updated_at); s.classList.remove("dirty"); }
+    if (rerender) vErfassung(p.id);
+  } catch (e) {
+    if (e.status === 409) { const c = $("#conflict"); if (c) c.innerHTML = `<div class="notice bad"><b>Nicht gespeichert:</b> ${esc(e.message)} <button class="btn small" id="reload">Neu laden</button></div>`;
+      $("#reload").onclick = async () => { dirty = false; await loadProject(PROJ.id); vErfassung(p.id); }; }
+    else fail(e);
+  }
+}
+function confirmDlg(text, label, ok) {
+  const d = $("#dlg"); d.innerHTML = `<form method="dialog" style="display:flex;flex-direction:column;gap:14px"><p>${esc(text)}</p><div class="row"><button class="btn primary" value="ok">${esc(label)}</button><button class="btn" value="no">Abbrechen</button></div></form>`;
+  d.onclose = () => { if (d.returnValue === "ok") ok(); d.onclose = null; }; d.showModal();
+}
+
+/* ---------- Abschluss ---------- */
+async function vAbschluss() {
+  const V = shell("abschluss"); V.innerHTML = projHeader() + `<p class="muted">Rechne …</p>`;
+  const { total: T } = await api("GET", `/api/projekte/${PROJ.id}/total`); const s = S(), ro = !canEdit() ? "disabled" : "";
+  const rows = GROUPS.map(g => ({ ...g, v: T.by_group[g.k] || 0 })).filter(g => g.v);
+  const max = Math.max(1, ...rows.map(g => g.v), ...Object.values(T.arbeit_chf));
+  const pct = v => T.netto ? (v / T.netto * 100).toFixed(1) + "%" : "";
+  const line = (l, v, c) => `<tr><td>${l}</td><td class="n">${chf(v)}</td><td class="n">${pct(v)}</td><td style="width:30%"><div class="bar" style="height:8px"><i style="width:${Math.max(0, v / max * 100)}%;background:${c}"></i></div></td></tr>`;
+  const matFremd = rows.reduce((a, g) => a + g.v, 0) + T.zuschlaege + T.transport + T.finanz;
+  const f = (k, label, step) => `<div class="field"><label for="s-${k}">${label}</label><input class="n" id="s-${k}" type="number" step="${step || 0.1}" value="${s[k]}" ${ro}></div>`;
+  V.innerHTML = projHeader() + `<div class="erf"><div style="display:flex;flex-direction:column;gap:16px;min-width:0">
+   <section class="card"><h3 style="margin-bottom:12px">Budget-Kontrolle · Kosten nach Konto</h3><div class="tbl-wrap"><table><thead><tr><th>Konto</th><th class="n">CHF</th><th class="n">% Netto</th><th></th></tr></thead><tbody>
+    ${rows.map(g => line(`<span class="gdot" style="background:${g.c}"></span>${g.konto}`, g.v, g.c)).join("")}
+    ${(s.zuschlaege || []).map(z => line(`Zuschlag: ${esc(z.t)}`, z.v, "var(--muted)")).join("")}
+    ${line("36150+36300 Transport / Kran", T.transport, "var(--muted)")}${line(`36900 Betrieb + Finanzkosten ${s.finanz}%`, T.finanz, "var(--muted)")}
+    <tr><td><b>1) Material + Fremdaufwand</b></td><td class="n"><b>${chf(matFremd)}</b></td><td class="n">${pct(matFremd)}</td><td></td></tr>
+    ${LABOR.map(l => line(`${l.n} · ${chf(T.hours[l.k] || 0)} h × ${s.rates[l.k]}`, T.arbeit_chf[l.k] || 0, "var(--fg)")).join("")}
+    ${line(`TB / AVOR · ${chf(T.tb / (s.rates.tb || 1))} h × ${s.rates.tb}`, T.tb, "var(--accent)")}</tbody>
+    <tfoot><tr><td>Total direkte Kosten</td><td class="n">${chf(T.direkt)}</td><td class="n">${pct(T.direkt)}</td><td></td></tr>
+    <tr><td>Deckungsbeitrag (Netto − direkte Kosten)</td><td class="n" style="color:${T.db_chf < 0 ? "var(--bad)" : "var(--good)"}">${chf(T.db_chf)}</td><td class="n">${T.db_pct.toFixed(1)}%</td><td></td></tr></tfoot></table></div>
+    ${T.db_chf < 0 ? `<div class="notice bad" style="margin-top:12px"><b>Achtung:</b> Kalkuliert sind ${s.db}% Deckungsbeitrag. Nach den Abzügen bleibt ein negativer DB von CHF ${chf(T.db_chf)}.</div>` : ""}</section>
+   <section class="card"><div class="sec-h"><h3>Manuelle Zuschläge (Budget)</h3>${ro ? "" : `<button class="btn small" id="addZ">+ Zuschlag</button>`}</div>
+    <div class="tbl-wrap"><table><thead><tr><th>Bezeichnung</th><th class="n">CHF</th><th></th></tr></thead><tbody>${(s.zuschlaege || []).map((z, i) => `<tr><td><input data-z="${i}" data-f="t" value="${esc(z.t)}" aria-label="Bezeichnung" ${ro}></td><td><input class="n" data-z="${i}" data-f="v" type="number" step="any" value="${z.v}" aria-label="Betrag" ${ro}></td><td>${ro ? "" : `<button class="btn ghost small" data-dz="${i}" aria-label="Zuschlag löschen">✕</button>`}</td></tr>`).join("") || `<tr><td colspan="3" class="muted">Keine. Hier kommen Kosten hin, die keiner Position gehören, z. B. Werkzeugkosten.</td></tr>`}</tbody></table></div></section></div>
+   <aside class="aside"><section class="card"><h3 style="margin-bottom:10px">Offertsumme</h3>
+    <div class="fields" style="margin-bottom:12px">${f("rabatt", "Rabatt %")}${f("skonto", "Skonto %")}${f("bauabzug", "Bauabzüge %", 0.0001)}${f("pauschalabzug", "Abzug CHF", 1)}${f("mwst", "MWST %")}</div>
+    <div class="wf"><div class="l"><span>Brutto</span><span>${chf(T.brutto, 2)}</span></div><div class="l ind"><span>− Rabatt ${s.rabatt}%</span><span>${chf(T.rabatt, 2)}</span></div>
+     <div class="l ind"><span>− Skonto ${s.skonto}%</span><span>${chf(T.skonto, 2)}</span></div><div class="l ind"><span>− Bauabzüge ${n3(s.bauabzug)}%</span><span>${chf(T.bauabzug, 2)}</span></div>
+     <div class="l ind"><span>− Abzug pauschal</span><span>${chf(T.pauschalabzug, 2)}</span></div><div class="l sub"><span>Netto exkl. MWST</span><span>${chf(T.netto, 2)}</span></div>
+     <div class="l ind"><span>+ MWST ${s.mwst}%</span><span>${chf(T.mwst, 2)}</span></div><div class="ep"><span class="muted">Netto inkl. MWST</span><b style="font-size:1.6rem">${chf(T.inkl, 2)}</b></div></div></section></aside></div>`;
+  if (ro) return;
+  ["rabatt", "skonto", "bauabzug", "pauschalabzug", "mwst"].forEach(k => $("#s-" + k).onchange = e => { s[k] = +e.target.value; saveProject().then(vAbschluss); });
+  V.querySelectorAll("[data-z]").forEach(el => el.onchange = () => { const z = s.zuschlaege[+el.dataset.z]; z[el.dataset.f] = el.dataset.f === "v" ? +el.value : el.value; saveProject().then(vAbschluss); });
+  V.querySelectorAll("[data-dz]").forEach(b => b.onclick = () => { s.zuschlaege.splice(+b.dataset.dz, 1); saveProject().then(vAbschluss); });
+  $("#addZ").onclick = () => { s.zuschlaege = s.zuschlaege || []; s.zuschlaege.push({ t: "Neuer Zuschlag", v: 0 }); saveProject().then(vAbschluss); };
+}
+async function saveProject() {
+  try { const out = await api("PUT", `/api/projekte/${PROJ.id}`, PROJ); PROJ = out; toast("Gespeichert."); }
+  catch (e) { if (e.status === 409) { toast("Jemand anderes hat das Projekt inzwischen geändert. Die aktuelle Version wird geladen."); await loadProject(PROJ.id); } else fail(e); }
+}
+
+/* ---------- Ansätze ---------- */
+function vAnsaetze() {
+  const V = shell("ansaetze"), s = S(), ro = !canEdit() ? "disabled" : "";
+  const f = (path, label, val, step) => `<div class="field"><label for="a-${path}">${label}</label><input class="n" id="a-${path}" data-p="${path}" type="number" step="${step || 1}" value="${val}" ${ro}></div>`;
+  V.innerHTML = projHeader() + `<p class="muted">Gelten für alle Positionen dieses Projekts. Jede Änderung rechnet alle Preise neu und steht im Protokoll.</p>
+   <section class="card"><h3 style="margin-bottom:12px">Stundenansätze CHF/h</h3><div class="fields">${f("rates.blech", "Presswerk / Blech", s.rates.blech)}${f("rates.fab", "Fabrikation", s.rates.fab)}${f("rates.mon", "Montage", s.rates.mon)}${f("rates.glas", "Glaseinsatz", s.rates.glas)}${f("rates.tb", "TB / AVOR", s.rates.tb)}</div></section>
+   <section class="card"><h3 style="margin-bottom:12px">Zuschläge %</h3><div class="fields">${f("transport", "Transport / Kran", s.transport, 0.1)}${f("tb.1", "TB/AVOR Stufe 1", s.tb["1"], 0.1)}${f("tb.2", "TB/AVOR Stufe 2", s.tb["2"], 0.1)}${f("tb.3", "TB/AVOR Stufe 3", s.tb["3"], 0.1)}${f("db", "Deckungsbeitrag", s.db, 0.1)}${f("finanz", "Betrieb + Finanz (Budget)", s.finanz, 0.1)}</div></section>
+   <div class="card" id="aprev"></div>`;
+  const prev = () => { const T = totals(); $("#aprev").innerHTML = `<div class="eyebrow">Auswirkung</div><h3>Brutto CHF ${chf(T.br)}</h3>`; };
+  V.querySelectorAll("[data-p]").forEach(el => el.onchange = () => { const [a, b] = el.dataset.p.split("."); if (b) s[a][b] = +el.value; else s[a] = +el.value; prev(); saveProject(); });
+  prev();
+}
+
+/* ---------- Kopfdaten ---------- */
+function vKopfdaten() {
+  const V = shell("kopfdaten"), p = PROJ, h = p.head || {}, ro = !canEdit() ? "disabled" : "";
+  V.innerHTML = projHeader() + `<form class="card" id="kf"><div class="fields">
+   <div class="field wide"><label for="k-name">Projekt / Objekt</label><input id="k-name" value="${esc(p.name)}" required ${ro}></div>
+   <div class="field"><label for="k-nr">Kalk-Nr.</label><input id="k-nr" value="${esc(p.kalk_nr)}" ${ro}></div><div class="field"><label for="k-ort">Ort</label><input id="k-ort" value="${esc(p.ort)}" ${ro}></div>
+   <div class="field"><label for="k-st">Status</label><select id="k-st" ${ro}>${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${k === p.status ? "selected" : ""}>${v}</option>`).join("")}</select></div>
+   ${HEAD.map(([k, l]) => `<div class="field"><label for="h-${k}">${l}</label><input id="h-${k}" data-h="${k}" value="${esc(h[k] || "")}" ${ro}></div>`).join("")}
+   <div class="field wide"><label for="h-notiz">Notizen</label><input id="h-notiz" data-h="notiz" value="${esc(h.notiz || "")}" ${ro}></div></div>
+   ${ro ? "" : `<div class="row" style="margin-top:14px"><button class="btn primary">Speichern</button><button class="btn" type="button" id="arch">${p.archived ? "Aus dem Archiv holen" : "Archivieren"}</button>${ME.role === "admin" ? `<button class="btn" type="button" id="delPr" style="color:var(--bad)">Projekt löschen</button>` : ""}</div>`}</form>`;
+  if (ro) return;
+  $("#kf").onsubmit = e => { e.preventDefault(); p.name = $("#k-name").value; p.kalk_nr = $("#k-nr").value; p.ort = $("#k-ort").value; p.status = $("#k-st").value;
+    const nh = { ...h }; V.querySelectorAll("[data-h]").forEach(i => nh[i.dataset.h] = i.value); p.head = nh; saveProject().then(vKopfdaten); };
+  $("#arch").onclick = () => { p.archived = !p.archived; saveProject().then(vKopfdaten); };
+  if ($("#delPr")) $("#delPr").onclick = () => confirmDlg(`Projekt «${p.name}» mit allen Positionen endgültig löschen? Das lässt sich nur über eine Sicherung zurückholen.`, "Endgültig löschen", async () => {
+    try { await api("DELETE", `/api/projekte/${p.id}`); location.hash = "#/projekte"; } catch (e) { fail(e); } });
+}
+
+/* ---------- Protokoll ---------- */
+async function vProtokoll() {
+  const V = shell("protokoll"); const a = await api("GET", `/api/projekte/${PROJ.id}/protokoll`);
+  V.innerHTML = projHeader() + `<div class="tbl-wrap"><table><thead><tr><th>Zeit</th><th>Wer</th><th>Was</th><th>Details</th></tr></thead><tbody>${
+    a.map(x => `<tr><td class="mono">${when(x.ts)}</td><td>${esc(x.user)}</td><td>${esc(x.entity)} ${esc(x.action)}</td><td class="muted">${esc(x.detail)}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">Noch keine Einträge.</td></tr>`}</tbody></table></div>`;
+}
+
+/* ---------- Benutzer ---------- */
+async function vBenutzer() {
+  PROJ = null; const V = shell("benutzer"); const us = await api("GET", "/api/benutzer");
+  const roles = { admin: "Administrator", kalkulation: "Kalkulation", verkauf: "Verkauf (nur lesen)" };
+  V.innerHTML = `<div><div class="eyebrow">Administration</div><h1>Benutzer</h1><p class="muted">Nur angemeldete Benutzer haben Zugriff. Neue Benutzer müssen ihr Passwort bei der ersten Anmeldung ändern.</p></div>
+   <div class="tbl-wrap"><table><thead><tr><th>Name</th><th>Benutzername</th><th>Rolle</th><th>Aktiv</th><th></th></tr></thead><tbody>${us.map(u => `<tr>
+    <td><input data-u="${u.id}" data-f="name" value="${esc(u.name)}" aria-label="Name"></td><td class="mono">${esc(u.username)}</td>
+    <td><select data-u="${u.id}" data-f="role" aria-label="Rolle">${Object.entries(roles).map(([k, v]) => `<option value="${k}" ${k === u.role ? "selected" : ""}>${v}</option>`).join("")}</select></td>
+    <td><input type="checkbox" data-u="${u.id}" data-f="active" ${u.active ? "checked" : ""} aria-label="aktiv"></td>
+    <td><button class="btn small" data-pw="${u.id}">Passwort zurücksetzen</button></td></tr>`).join("")}</tbody></table></div>
+   <form class="card" id="nu"><h3 style="margin-bottom:10px">Benutzer hinzufügen</h3><div class="fields">
+    <div class="field"><label for="nu-n">Name</label><input id="nu-n" required></div><div class="field"><label for="nu-u">Benutzername</label><input id="nu-u" required autocomplete="off"></div>
+    <div class="field"><label for="nu-r">Rolle</label><select id="nu-r">${Object.entries(roles).map(([k, v]) => `<option value="${k}" ${k === "kalkulation" ? "selected" : ""}>${v}</option>`).join("")}</select></div>
+    <div class="field"><label for="nu-p">Startpasswort</label><input id="nu-p" class="mono" required minlength="10"></div></div>
+    <div class="err" id="nu-e"></div><button class="btn primary">Hinzufügen</button></form>`;
+  const rnd = () => Array.from(crypto.getRandomValues(new Uint8Array(9)), b => "abcdefghjkmnpqrstuvwxyz23456789"[b % 31]).join("");
+  $("#nu-p").value = rnd();
+  V.querySelectorAll("[data-u]").forEach(el => el.onchange = async () => { const id = +el.dataset.u, u = us.find(x => x.id === id);
+    u[el.dataset.f] = el.type === "checkbox" ? el.checked : el.value;
+    try { await api("PUT", `/api/benutzer/${id}`, { name: u.name, role: u.role, active: u.active }); toast("Gespeichert."); } catch (e) { fail(e); vBenutzer(); } });
+  V.querySelectorAll("[data-pw]").forEach(b => b.onclick = async () => { const pw = rnd();
+    try { await api("POST", `/api/benutzer/${b.dataset.pw}/passwort`, { password: pw }); const d = $("#dlg");
+      d.innerHTML = `<form method="dialog" style="display:flex;flex-direction:column;gap:12px"><h3>Neues Startpasswort</h3><p class="mono" style="font-size:1.3rem;user-select:all">${pw}</p><p class="hint">Gib es der Person persönlich weiter. Sie muss es bei der Anmeldung ändern.</p><button class="btn primary">OK</button></form>`; d.showModal(); }
+    catch (e) { fail(e); } });
+  $("#nu").onsubmit = async e => { e.preventDefault();
+    try { await api("POST", "/api/benutzer", { name: $("#nu-n").value, username: $("#nu-u").value, role: $("#nu-r").value, password: $("#nu-p").value });
+      toast(`Benutzer angelegt. Startpasswort: ${$("#nu-p").value}`); vBenutzer(); } catch (err) { $("#nu-e").textContent = err.message; } };
+}
+
+/* ---------- Router ---------- */
+async function loadProject(id) {
+  EDIT = null;
+  const [p, ps] = await Promise.all([api("GET", `/api/projekte/${id}`), api("GET", `/api/projekte/${id}/positionen`)]);
+  PROJ = p; POS = ps;
+}
+async function route() {
+  if (!ME) return;
+  if (ME.must_change) { showChangePw(true); return; }
+  const h = location.hash.replace(/^#\/?/, "").split("/");
+  try {
+    if (h[0] === "passwort") return showChangePw(false);
+    if (h[0] === "benutzer" && ME.role === "admin") return await vBenutzer();
+    if (h[0] === "p" && h[1]) {
+      const id = +h[1];
+      if (!PROJ || PROJ.id !== id || h[2] === "positionen") await loadProject(id);
+      const v = h[2] || "positionen";
+      if (v === "erfassung") return vErfassung(h[3]);
+      if (v === "abschluss") return await vAbschluss();
+      if (v === "ansaetze") return vAnsaetze();
+      if (v === "kopfdaten") return vKopfdaten();
+      if (v === "protokoll") return await vProtokoll();
+      return vPositionen();
+    }
+    return await vProjekte();
+  } catch (e) { if (e.status === 404) { toast("Nicht gefunden."); location.hash = "#/projekte"; } else if (ME) fail(e); }
+}
+window.addEventListener("hashchange", async () => {
+  if (dirty && EDIT) await save(EDIT); // ungespeicherte Eingaben nicht verlieren
+  route();
+});
+window.addEventListener("beforeunload", e => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
+async function start() {
+  if (!ME) { try { ME = (await api("GET", "/api/me")).user; } catch (e) { return; } }
+  route();
+}
+start();

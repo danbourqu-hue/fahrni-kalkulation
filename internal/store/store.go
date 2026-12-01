@@ -1,0 +1,580 @@
+// Package store speichert Benutzer, Projekte, Positionen und das Änderungsprotokoll in SQLite.
+package store
+
+import (
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"fahrni/kalkulation/internal/calc"
+
+	"golang.org/x/crypto/bcrypt"
+	_ "modernc.org/sqlite"
+)
+
+var (
+	ErrNotFound = errors.New("nicht gefunden")
+	ErrConflict = errors.New("wurde inzwischen von jemand anderem geändert")
+)
+
+type Store struct{ db *sql.DB }
+
+const schema = `
+CREATE TABLE IF NOT EXISTS users(
+  id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL COLLATE NOCASE, name TEXT NOT NULL,
+  pw_hash TEXT NOT NULL, role TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
+  must_change INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions(
+  token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), expires_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS projects(
+  id INTEGER PRIMARY KEY, kalk_nr TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, ort TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'kalkulation', head TEXT NOT NULL DEFAULT '{}', settings TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1, archived INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by INTEGER);
+CREATE TABLE IF NOT EXISTS positions(
+  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  sort INTEGER NOT NULL, pos TEXT NOT NULL DEFAULT '', typ TEXT NOT NULL DEFAULT '', typtitle TEXT NOT NULL DEFAULT '',
+  grp TEXT NOT NULL DEFAULT '', text TEXT NOT NULL DEFAULT '', ort TEXT NOT NULL DEFAULT '', einh TEXT NOT NULL DEFAULT '',
+  b REAL, h REAL, stk REAL NOT NULL DEFAULT 0, tb INTEGER NOT NULL DEFAULT 1, pauschal REAL,
+  lines TEXT NOT NULL DEFAULT '[]', labor TEXT NOT NULL DEFAULT '[]', ep_ref REAL,
+  version INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL, updated_by INTEGER);
+CREATE INDEX IF NOT EXISTS positions_project ON positions(project_id, sort);
+CREATE TABLE IF NOT EXISTS audit(
+  id INTEGER PRIMARY KEY, ts TEXT NOT NULL, user_id INTEGER, project_id INTEGER,
+  entity TEXT NOT NULL, entity_id INTEGER, action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS audit_project ON audit(project_id, id);
+`
+
+func Open(dir string) (*Store, error) {
+	dsn := "file:" + filepath.ToSlash(filepath.Join(dir, "kalkulation.db")) +
+		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1) // SQLite: Schreibzugriffe nacheinander, sicher bei mehreren Benutzern
+	if _, err := db.Exec(schema); err != nil {
+		return nil, fmt.Errorf("Datenbank vorbereiten: %w", err)
+	}
+	return &Store{db: db}, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func now() string { return time.Now().UTC().Format(time.RFC3339) }
+
+// Backup schreibt eine konsistente Kopie der Datenbank.
+func (s *Store) Backup(path string) error {
+	_, err := s.db.Exec("VACUUM INTO ?", path)
+	return err
+}
+
+/* ---------- Benutzer ---------- */
+
+type User struct {
+	ID         int64  `json:"id"`
+	Username   string `json:"username"`
+	Name       string `json:"name"`
+	Role       string `json:"role"` // admin, kalkulation, verkauf
+	Active     bool   `json:"active"`
+	MustChange bool   `json:"must_change"`
+}
+
+var Roles = map[string]string{"admin": "Administrator", "kalkulation": "Kalkulation", "verkauf": "Verkauf (nur lesen)"}
+
+func (u User) CanEdit() bool { return u.Role == "admin" || u.Role == "kalkulation" }
+
+func RandomToken(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b)
+}
+
+func (s *Store) CountUsers() (n int, err error) {
+	err = s.db.QueryRow("SELECT COUNT(*) FROM users").Scan(&n)
+	return
+}
+
+func (s *Store) CreateUser(username, name, password, role string, mustChange bool) (User, error) {
+	if _, ok := Roles[role]; !ok {
+		return User{}, fmt.Errorf("unbekannte Rolle %q", role)
+	}
+	if err := checkPassword(password); err != nil {
+		return User{}, err
+	}
+	h, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return User{}, err
+	}
+	res, err := s.db.Exec("INSERT INTO users(username,name,pw_hash,role,must_change,created_at) VALUES(?,?,?,?,?,?)",
+		strings.TrimSpace(username), name, string(h), role, mustChange, now())
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return User{}, fmt.Errorf("Benutzername %q gibt es schon", username)
+		}
+		return User{}, err
+	}
+	id, _ := res.LastInsertId()
+	return s.User(id)
+}
+
+func checkPassword(p string) error {
+	if len(p) < 10 {
+		return errors.New("Passwort muss mindestens 10 Zeichen haben")
+	}
+	return nil
+}
+
+func scanUser(r interface{ Scan(...any) error }) (User, error) {
+	var u User
+	err := r.Scan(&u.ID, &u.Username, &u.Name, &u.Role, &u.Active, &u.MustChange)
+	if errors.Is(err, sql.ErrNoRows) {
+		return u, ErrNotFound
+	}
+	return u, err
+}
+
+const userCols = "id,username,name,role,active,must_change"
+
+func (s *Store) User(id int64) (User, error) {
+	return scanUser(s.db.QueryRow("SELECT "+userCols+" FROM users WHERE id=?", id))
+}
+
+func (s *Store) Users() ([]User, error) {
+	rows, err := s.db.Query("SELECT " + userCols + " FROM users ORDER BY name")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []User
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpdateUser(id int64, name, role string, active bool) error {
+	if _, ok := Roles[role]; !ok {
+		return fmt.Errorf("unbekannte Rolle %q", role)
+	}
+	_, err := s.db.Exec("UPDATE users SET name=?,role=?,active=? WHERE id=?", name, role, active, id)
+	if !active {
+		s.db.Exec("DELETE FROM sessions WHERE user_id=?", id)
+	}
+	return err
+}
+
+func (s *Store) SetPassword(id int64, password string, mustChange bool) error {
+	if err := checkPassword(password); err != nil {
+		return err
+	}
+	h, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec("UPDATE users SET pw_hash=?,must_change=? WHERE id=?", string(h), mustChange, id)
+	return err
+}
+
+// Login prüft Benutzername und Passwort und legt eine Sitzung an.
+func (s *Store) Login(username, password string, ttl time.Duration) (string, User, error) {
+	var id int64
+	var hash string
+	var active bool
+	err := s.db.QueryRow("SELECT id,pw_hash,active FROM users WHERE username=?", strings.TrimSpace(username)).Scan(&id, &hash, &active)
+	if err != nil {
+		bcrypt.CompareHashAndPassword([]byte("$2a$10$0000000000000000000000000000000000000000000000000000"), []byte(password))
+		return "", User{}, ErrNotFound
+	}
+	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil || !active {
+		return "", User{}, ErrNotFound
+	}
+	tok := RandomToken(32)
+	if _, err := s.db.Exec("INSERT INTO sessions(token,user_id,expires_at) VALUES(?,?,?)", tok, id,
+		time.Now().Add(ttl).UTC().Format(time.RFC3339)); err != nil {
+		return "", User{}, err
+	}
+	s.db.Exec("DELETE FROM sessions WHERE expires_at < ?", now())
+	u, err := s.User(id)
+	return tok, u, err
+}
+
+func (s *Store) Session(token string) (User, error) {
+	var id int64
+	err := s.db.QueryRow("SELECT s.user_id FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires_at > ? AND u.active=1",
+		token, now()).Scan(&id)
+	if err != nil {
+		return User{}, ErrNotFound
+	}
+	return s.User(id)
+}
+
+func (s *Store) Logout(token string) { s.db.Exec("DELETE FROM sessions WHERE token=?", token) }
+
+/* ---------- Projekte ---------- */
+
+type Project struct {
+	ID        int64           `json:"id"`
+	KalkNr    string          `json:"kalk_nr"`
+	Name      string          `json:"name"`
+	Ort       string          `json:"ort"`
+	Status    string          `json:"status"`
+	Head      json.RawMessage `json:"head"`
+	Settings  calc.Settings   `json:"settings"`
+	Version   int64           `json:"version"`
+	Archived  bool            `json:"archived"`
+	UpdatedAt string          `json:"updated_at"`
+	UpdatedBy string          `json:"updated_by"`
+}
+
+var Statuses = []string{"grobofferte", "kalkulation", "offeriert", "auftrag", "abgerechnet", "verloren"}
+
+const projCols = `p.id,p.kalk_nr,p.name,p.ort,p.status,p.head,p.settings,p.version,p.archived,p.updated_at,COALESCE(u.name,'')`
+
+func scanProject(r interface{ Scan(...any) error }) (Project, error) {
+	var p Project
+	var head, set string
+	err := r.Scan(&p.ID, &p.KalkNr, &p.Name, &p.Ort, &p.Status, &head, &set, &p.Version, &p.Archived, &p.UpdatedAt, &p.UpdatedBy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, ErrNotFound
+	}
+	if err != nil {
+		return p, err
+	}
+	p.Head = json.RawMessage(head)
+	p.Settings = calc.DefaultSettings()
+	json.Unmarshal([]byte(set), &p.Settings)
+	return p, nil
+}
+
+func (s *Store) Projects(includeArchived bool) ([]Project, error) {
+	q := "SELECT " + projCols + " FROM projects p LEFT JOIN users u ON u.id=p.updated_by"
+	if !includeArchived {
+		q += " WHERE p.archived=0"
+	}
+	rows, err := s.db.Query(q + " ORDER BY p.updated_at DESC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Project
+	for rows.Next() {
+		p, err := scanProject(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) Project(id int64) (Project, error) {
+	return scanProject(s.db.QueryRow("SELECT "+projCols+" FROM projects p LEFT JOIN users u ON u.id=p.updated_by WHERE p.id=?", id))
+}
+
+func validStatus(st string) bool {
+	for _, x := range Statuses {
+		if x == st {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) CreateProject(p Project, by User) (Project, error) {
+	if strings.TrimSpace(p.Name) == "" {
+		return p, errors.New("Projektname fehlt")
+	}
+	if !validStatus(p.Status) {
+		p.Status = "kalkulation"
+	}
+	if len(p.Head) == 0 {
+		p.Head = json.RawMessage("{}")
+	}
+	if p.Settings.Rates == nil {
+		p.Settings = calc.DefaultSettings()
+	}
+	set, _ := json.Marshal(p.Settings)
+	t := now()
+	res, err := s.db.Exec("INSERT INTO projects(kalk_nr,name,ort,status,head,settings,created_at,updated_at,updated_by) VALUES(?,?,?,?,?,?,?,?,?)",
+		p.KalkNr, p.Name, p.Ort, p.Status, string(p.Head), string(set), t, t, by.ID)
+	if err != nil {
+		return p, err
+	}
+	id, _ := res.LastInsertId()
+	s.Audit(by.ID, id, "projekt", id, "angelegt", p.Name)
+	return s.Project(id)
+}
+
+// UpdateProject speichert Kopfdaten und Ansätze. version muss der gelesenen Version entsprechen.
+func (s *Store) UpdateProject(p Project, by User) (Project, error) {
+	if !validStatus(p.Status) {
+		return p, fmt.Errorf("unbekannter Status %q", p.Status)
+	}
+	if len(p.Head) == 0 {
+		p.Head = json.RawMessage("{}")
+	}
+	set, _ := json.Marshal(p.Settings)
+	res, err := s.db.Exec(`UPDATE projects SET kalk_nr=?,name=?,ort=?,status=?,head=?,settings=?,archived=?,version=version+1,updated_at=?,updated_by=?
+		WHERE id=? AND version=?`, p.KalkNr, p.Name, p.Ort, p.Status, string(p.Head), string(set), p.Archived, now(), by.ID, p.ID, p.Version)
+	if err != nil {
+		return p, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		if _, err := s.Project(p.ID); err != nil {
+			return p, err
+		}
+		return p, ErrConflict
+	}
+	s.Audit(by.ID, p.ID, "projekt", p.ID, "geändert", "Kopfdaten/Ansätze")
+	return s.Project(p.ID)
+}
+
+func (s *Store) DeleteProject(id int64, by User) error {
+	p, err := s.Project(id)
+	if err != nil {
+		return err
+	}
+	if _, err := s.db.Exec("DELETE FROM projects WHERE id=?", id); err != nil {
+		return err
+	}
+	s.Audit(by.ID, 0, "projekt", id, "gelöscht", p.Name)
+	return nil
+}
+
+func (s *Store) touch(projectID int64, by User) {
+	s.db.Exec("UPDATE projects SET updated_at=?,updated_by=? WHERE id=?", now(), by.ID, projectID)
+}
+
+/* ---------- Positionen ---------- */
+
+type Position struct {
+	ID        int64        `json:"id"`
+	ProjectID int64        `json:"project_id"`
+	Sort      int          `json:"sort"`
+	Pos       string       `json:"pos"`
+	Typ       string       `json:"typ"`
+	TypTitle  string       `json:"typtitle"`
+	Grp       string       `json:"grp"`
+	Text      string       `json:"text"`
+	Ort       string       `json:"ort"`
+	Einh      string       `json:"einh"`
+	B         *float64     `json:"b"`
+	H         *float64     `json:"h"`
+	Stk       float64      `json:"stk"`
+	TB        int          `json:"tb"`
+	Pauschal  *float64     `json:"pauschal"`
+	Lines     []calc.Line  `json:"lines"`
+	Labor     []calc.Labor `json:"labor"`
+	EPRef     *float64     `json:"ep_ref"` // Referenzpreis, z. B. aus Excel übernommen
+	Version   int64        `json:"version"`
+	UpdatedAt string       `json:"updated_at"`
+	UpdatedBy string       `json:"updated_by"`
+}
+
+func (p Position) Calc() calc.Position {
+	return calc.Position{Stk: p.Stk, B: p.B, H: p.H, TB: p.TB, Pauschal: p.Pauschal, Lines: p.Lines, Labor: p.Labor}
+}
+
+const posCols = `p.id,p.project_id,p.sort,p.pos,p.typ,p.typtitle,p.grp,p.text,p.ort,p.einh,p.b,p.h,p.stk,p.tb,p.pauschal,p.lines,p.labor,p.ep_ref,p.version,p.updated_at,COALESCE(u.name,'')`
+
+func scanPos(r interface{ Scan(...any) error }) (Position, error) {
+	var p Position
+	var lines, labor string
+	err := r.Scan(&p.ID, &p.ProjectID, &p.Sort, &p.Pos, &p.Typ, &p.TypTitle, &p.Grp, &p.Text, &p.Ort, &p.Einh, &p.B, &p.H, &p.Stk, &p.TB,
+		&p.Pauschal, &lines, &labor, &p.EPRef, &p.Version, &p.UpdatedAt, &p.UpdatedBy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, ErrNotFound
+	}
+	if err != nil {
+		return p, err
+	}
+	json.Unmarshal([]byte(lines), &p.Lines)
+	json.Unmarshal([]byte(labor), &p.Labor)
+	if p.Lines == nil {
+		p.Lines = []calc.Line{}
+	}
+	if p.Labor == nil {
+		p.Labor = []calc.Labor{}
+	}
+	return p, nil
+}
+
+func (s *Store) Positions(projectID int64) ([]Position, error) {
+	rows, err := s.db.Query("SELECT "+posCols+" FROM positions p LEFT JOIN users u ON u.id=p.updated_by WHERE p.project_id=? ORDER BY p.sort, p.id", projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Position{}
+	for rows.Next() {
+		p, err := scanPos(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) Position(id int64) (Position, error) {
+	return scanPos(s.db.QueryRow("SELECT "+posCols+" FROM positions p LEFT JOIN users u ON u.id=p.updated_by WHERE p.id=?", id))
+}
+
+func normTB(p *Position) {
+	if p.TB < 1 || p.TB > 3 {
+		p.TB = 1
+	}
+	if p.Lines == nil {
+		p.Lines = []calc.Line{}
+	}
+	if p.Labor == nil {
+		p.Labor = []calc.Labor{}
+	}
+}
+
+// AddPositions fügt Positionen ans Ende an (z. B. LV-Import).
+func (s *Store) AddPositions(projectID int64, ps []Position, by User, note string) (int, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var maxSort int
+	tx.QueryRow("SELECT COALESCE(MAX(sort),0) FROM positions WHERE project_id=?", projectID).Scan(&maxSort)
+	t := now()
+	for i, p := range ps {
+		normTB(&p)
+		l, _ := json.Marshal(p.Lines)
+		lb, _ := json.Marshal(p.Labor)
+		if _, err := tx.Exec(`INSERT INTO positions(project_id,sort,pos,typ,typtitle,grp,text,ort,einh,b,h,stk,tb,pauschal,lines,labor,ep_ref,updated_at,updated_by)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, projectID, maxSort+(i+1)*10, p.Pos, p.Typ, p.TypTitle, p.Grp, p.Text, p.Ort, p.Einh,
+			p.B, p.H, p.Stk, p.TB, p.Pauschal, string(l), string(lb), p.EPRef, t, by.ID); err != nil {
+			return 0, err
+		}
+	}
+	if _, err := tx.Exec("INSERT INTO audit(ts,user_id,project_id,entity,entity_id,action,detail) VALUES(?,?,?,?,?,?,?)",
+		t, by.ID, projectID, "position", 0, "importiert", fmt.Sprintf("%d Positionen · %s", len(ps), note)); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	s.touch(projectID, by)
+	return len(ps), nil
+}
+
+// UpdatePosition speichert eine Position, wenn sie seit dem Lesen niemand geändert hat.
+func (s *Store) UpdatePosition(p Position, by User) (Position, error) {
+	normTB(&p)
+	l, _ := json.Marshal(p.Lines)
+	lb, _ := json.Marshal(p.Labor)
+	res, err := s.db.Exec(`UPDATE positions SET pos=?,typ=?,typtitle=?,grp=?,text=?,ort=?,einh=?,b=?,h=?,stk=?,tb=?,pauschal=?,lines=?,labor=?,ep_ref=?,
+		version=version+1,updated_at=?,updated_by=? WHERE id=? AND version=?`,
+		p.Pos, p.Typ, p.TypTitle, p.Grp, p.Text, p.Ort, p.Einh, p.B, p.H, p.Stk, p.TB, p.Pauschal, string(l), string(lb), p.EPRef, now(), by.ID, p.ID, p.Version)
+	if err != nil {
+		return p, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		if _, err := s.Position(p.ID); err != nil {
+			return p, err
+		}
+		return p, ErrConflict
+	}
+	out, err := s.Position(p.ID)
+	if err == nil {
+		s.Audit(by.ID, out.ProjectID, "position", out.ID, "geändert", "Pos. "+out.Pos+" "+out.Typ)
+		s.touch(out.ProjectID, by)
+	}
+	return out, err
+}
+
+// CopyCalc überträgt Material, Arbeit und TB-Stufe einer Position auf andere Positionen desselben Projekts.
+func (s *Store) CopyCalc(fromID int64, toIDs []int64, by User) (int, error) {
+	src, err := s.Position(fromID)
+	if err != nil {
+		return 0, err
+	}
+	l, _ := json.Marshal(src.Lines)
+	lb, _ := json.Marshal(src.Labor)
+	n := 0
+	for _, id := range toIDs {
+		res, err := s.db.Exec("UPDATE positions SET lines=?,labor=?,tb=?,pauschal=?,version=version+1,updated_at=?,updated_by=? WHERE id=? AND project_id=?",
+			string(l), string(lb), src.TB, src.Pauschal, now(), by.ID, id, src.ProjectID)
+		if err != nil {
+			return n, err
+		}
+		k, _ := res.RowsAffected()
+		n += int(k)
+	}
+	s.Audit(by.ID, src.ProjectID, "position", src.ID, "übertragen", fmt.Sprintf("Kalkulation von Pos. %s auf %d Positionen", src.Pos, n))
+	s.touch(src.ProjectID, by)
+	return n, nil
+}
+
+func (s *Store) DeletePosition(id int64, by User) error {
+	p, err := s.Position(id)
+	if err != nil {
+		return err
+	}
+	if _, err := s.db.Exec("DELETE FROM positions WHERE id=?", id); err != nil {
+		return err
+	}
+	s.Audit(by.ID, p.ProjectID, "position", id, "gelöscht", "Pos. "+p.Pos+" "+p.Text)
+	s.touch(p.ProjectID, by)
+	return nil
+}
+
+/* ---------- Protokoll ---------- */
+
+type AuditEntry struct {
+	ID       int64  `json:"id"`
+	TS       string `json:"ts"`
+	User     string `json:"user"`
+	Entity   string `json:"entity"`
+	EntityID int64  `json:"entity_id"`
+	Action   string `json:"action"`
+	Detail   string `json:"detail"`
+}
+
+func (s *Store) Audit(userID, projectID int64, entity string, entityID int64, action, detail string) {
+	s.db.Exec("INSERT INTO audit(ts,user_id,project_id,entity,entity_id,action,detail) VALUES(?,?,?,?,?,?,?)",
+		now(), userID, projectID, entity, entityID, action, detail)
+}
+
+func (s *Store) AuditLog(projectID int64, limit int) ([]AuditEntry, error) {
+	q := "SELECT a.id,a.ts,COALESCE(u.name,''),a.entity,COALESCE(a.entity_id,0),a.action,a.detail FROM audit a LEFT JOIN users u ON u.id=a.user_id"
+	args := []any{}
+	if projectID > 0 {
+		q += " WHERE a.project_id=?"
+		args = append(args, projectID)
+	}
+	q += " ORDER BY a.id DESC LIMIT ?"
+	args = append(args, limit)
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AuditEntry{}
+	for rows.Next() {
+		var a AuditEntry
+		if err := rows.Scan(&a.ID, &a.TS, &a.User, &a.Entity, &a.EntityID, &a.Action, &a.Detail); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}

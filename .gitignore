@@ -1,0 +1,12 @@
+# Kunden- und Projektdaten gehören nie ins Repository
+*.xlsx
+*.xlsm
+*.xls
+*.db
+*.db-wal
+*.db-shm
+/daten/
+/testdata/privat/
+positionen.json
+/dist/
+*.exe
