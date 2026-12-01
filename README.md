@@ -67,6 +67,13 @@ Zum Zurückholen: Dienst stoppen, eine Sicherungsdatei als `daten\kalkulation.db
 - **Kunden- und Projektdaten gehören nie in dieses Repository.** `.gitignore` schliesst Excel-Dateien,
   Datenbanken und den Datenordner aus.
 
+## Projektvorlage und Regieansätze
+
+Unter «Projektvorlage» stehen die Startwerte für neue Projekte: Kalkulationsansätze, Zuschläge, Konditionen und
+die Regieansätze (Personalkategorien, Zeitzuschläge, Fahrzeuge, Materialzuschlag). Startwerte der Regie sind die
+Regiepreisempfehlungen 2026 von AM Suisse Nordwest; alle Werte sind editierbar. Im Projekt unter «Ansätze»
+lässt sich der Stand mit «Als Projektvorlage speichern» übernehmen oder mit «Vorlage laden» zurückholen.
+
 ## Rechenlogik
 
 Pro Position (wie Blatt «Devi»):

@@ -82,7 +82,7 @@ function shell(active) {
   const p = PROJ;
   const pl = p ? [["positionen", "01", "Positionen"], ["erfassung", "02", "Positionserfassung"], ["abschluss", "03", "Abschluss & Budget"], ["ansaetze", "04", "Ansätze"], ["kopfdaten", "05", "Kopfdaten"], ["protokoll", "06", "Protokoll"]] : [];
   root.innerHTML = `<div class="app"><nav class="side" aria-label="Navigation"><div class="brand">FAHRNI<small>Kalkulation</small></div>
-   <div class="navlist"><a href="#/projekte" aria-current="${active === "projekte" ? "page" : "false"}"><span class="step">00</span>Projekte</a>
+   <div class="navlist"><a href="#/projekte" aria-current="${active === "projekte" ? "page" : "false"}"><span class="step">00</span>Projekte</a><a href="#/vorlage" aria-current="${active === "vorlage" ? "page" : "false"}"><span class="step">⧉</span>Projektvorlage</a>
    ${pl.length ? `<div class="sep"></div>` + pl.map(([k, s, n]) => `<a href="#/p/${p.id}/${k}" aria-current="${active === k ? "page" : "false"}"><span class="step">${s}</span>${n}</a>`).join("") : ""}
    ${ME.role === "admin" ? `<div class="sep"></div><a href="#/benutzer" aria-current="${active === "benutzer" ? "page" : "false"}"><span class="step">⚙</span>Benutzer</a>` : ""}</div>
    <div class="foot">${esc(ME.name)} · ${esc({ admin: "Administrator", kalkulation: "Kalkulation", verkauf: "Verkauf (lesen)" }[ME.role])}<br>
@@ -469,15 +469,61 @@ async function saveProject() {
 
 /* ---------- Ansätze ---------- */
 function vAnsaetze() {
-  const V = shell("ansaetze"), s = S(), ro = !canEdit() ? "disabled" : "";
-  const f = (path, label, val, step) => `<div class="field"><label for="a-${path}">${label}</label><input class="n" id="a-${path}" data-p="${path}" type="number" step="${step || 1}" value="${val}" ${ro}></div>`;
-  V.innerHTML = projHeader() + `<p class="muted">Gelten für alle Positionen dieses Projekts. Jede Änderung rechnet alle Preise neu und steht im Protokoll.</p>
-   <section class="card"><h3 style="margin-bottom:12px">Stundenansätze CHF/h</h3><div class="fields">${f("rates.blech", "Presswerk / Blech", s.rates.blech)}${f("rates.fab", "Fabrikation", s.rates.fab)}${f("rates.mon", "Montage", s.rates.mon)}${f("rates.glas", "Glaseinsatz", s.rates.glas)}${f("rates.tb", "TB / AVOR", s.rates.tb)}</div></section>
-   <section class="card"><h3 style="margin-bottom:12px">Zuschläge %</h3><div class="fields">${f("transport", "Transport / Kran", s.transport, 0.1)}${f("tb.1", "TB/AVOR Stufe 1", s.tb["1"], 0.1)}${f("tb.2", "TB/AVOR Stufe 2", s.tb["2"], 0.1)}${f("tb.3", "TB/AVOR Stufe 3", s.tb["3"], 0.1)}${f("db", "Deckungsbeitrag", s.db, 0.1)}${f("finanz", "Betrieb + Finanz (Budget)", s.finanz, 0.1)}</div></section>
-   <div class="card" id="aprev"></div>`;
+  const V = shell("ansaetze"), s = S(), ro = !canEdit();
+  V.innerHTML = projHeader(ro ? "" : `<div class="row"><button class="btn" id="tplLoad">Vorlage laden</button><button class="btn primary" id="tplSave">Als Projektvorlage speichern</button></div>`)
+    + `<p class="muted">Gelten für alle Positionen dieses Projekts. Jede Änderung rechnet alle Preise neu und steht im Protokoll.</p><div id="aform"></div><div class="card" id="aprev"></div>`;
   const prev = () => { const T = totals(); $("#aprev").innerHTML = `<div class="eyebrow">Auswirkung</div><h3>Brutto CHF ${chf(T.br)}</h3>`; };
-  V.querySelectorAll("[data-p]").forEach(el => el.onchange = () => { const [a, b] = el.dataset.p.split("."); if (b) s[a][b] = +el.value; else s[a] = +el.value; prev(); saveProject(); });
+  ansForm($("#aform"), s, ro, false, () => { prev(); saveProject(); });
   prev();
+  if (ro) return;
+  $("#tplSave").onclick = () => confirmDlg("Ansätze, Regieansätze und Konditionen dieses Projekts als Vorlage für alle neuen Projekte speichern? Bestehende Projekte bleiben, wie sie sind.", "Als Vorlage speichern", async () => {
+    try { await api("PUT", "/api/vorlage", s); toast("Projektvorlage gespeichert. Neue Projekte starten mit diesen Werten."); } catch (e) { fail(e); } });
+  $("#tplLoad").onclick = () => confirmDlg("Ansätze, Regieansätze und Konditionen aus der Projektvorlage in dieses Projekt übernehmen? Die Preise werden neu gerechnet.", "Vorlage laden", async () => {
+    try { const t = await api("GET", "/api/vorlage"); const keep = { zuschlaege: s.zuschlaege, pauschalabzug: s.pauschalabzug, pauschalabzug_note: s.pauschalabzug_note };
+      PROJ.settings = { ...t, ...keep }; await saveProject(); vAnsaetze(); } catch (e) { fail(e); } });
+}
+// Projektvorlage: Startwerte für neue Projekte, ohne Projekt bearbeitbar.
+async function vVorlage() {
+  PROJ = null; const V = shell("vorlage"), ro = !canEdit();
+  const t = await api("GET", "/api/vorlage");
+  V.innerHTML = `<div class="spread"><div><h1>Projektvorlage</h1><div class="muted">Mit diesen Ansätzen, Regieansätzen und Konditionen startet jedes neue Projekt. Bestehende Projekte ändern sich nicht.</div></div>
+    <span class="saved" id="tsaved"></span></div><div id="aform"></div>`;
+  let timer;
+  ansForm($("#aform"), t, ro, true, () => { clearTimeout(timer); $("#tsaved").textContent = "Ungespeicherte Änderungen …";
+    timer = setTimeout(async () => { try { await api("PUT", "/api/vorlage", t); $("#tsaved").textContent = "Vorlage gespeichert"; } catch (e) { fail(e); } }, 600); });
+}
+// Formular für Ansätze, Zuschläge, Regie (und in der Vorlage die Konditionen).
+function ansForm(el, s, ro, withCond, changed) {
+  const dis = ro ? "disabled" : "";
+  s.regie = s.regie || ME.defaults?.regie || { kat: [], zuschlaege: [], fahrzeuge: [], material: 0 };
+  const R = s.regie;
+  const f = (path, label, val, step) => `<div class="field"><label for="a-${path}">${label}</label><input class="n" id="a-${path}" data-p="${path}" type="number" step="${step || 1}" value="${val ?? 0}" ${dis}></div>`;
+  const del = (k, i) => ro ? "" : `<button class="btn ghost small" data-rdel="${k}:${i}" aria-label="Zeile löschen">✕</button>`;
+  const inp = (k, i, fld, v, num, label) => `<input ${num ? `class="n" type="number" step="any"` : ""} data-r="${k}:${i}:${fld}" value="${esc(v ?? "")}" aria-label="${label}" ${dis}>`;
+  el.innerHTML = `
+   <section class="card"><h3 style="margin-bottom:12px">Stundenansätze Kalkulation CHF/h</h3><div class="fields">${f("rates.blech", "Presswerk / Blech", s.rates.blech)}${f("rates.fab", "Fabrikation", s.rates.fab)}${f("rates.mon", "Montage", s.rates.mon)}${f("rates.glas", "Glaseinsatz", s.rates.glas)}${f("rates.tb", "TB / AVOR", s.rates.tb)}</div></section>
+   <section class="card"><h3 style="margin-bottom:12px">Zuschläge Kalkulation %</h3><div class="fields">${f("transport", "Transport / Kran", s.transport, 0.1)}${f("tb.1", "TB/AVOR Stufe 1", s.tb["1"], 0.1)}${f("tb.2", "TB/AVOR Stufe 2", s.tb["2"], 0.1)}${f("tb.3", "TB/AVOR Stufe 3", s.tb["3"], 0.1)}${f("db", "Deckungsbeitrag", s.db, 0.1)}${f("finanz", "Betrieb + Finanz (Budget)", s.finanz, 0.1)}</div></section>
+   ${withCond ? `<section class="card"><h3 style="margin-bottom:12px">Konditionen</h3><div class="fields">${f("rabatt", "Rabatt %", s.rabatt, 0.1)}${f("skonto", "Skonto %", s.skonto, 0.1)}${f("bauabzug", "Bauabzüge %", s.bauabzug, 0.0001)}${f("mwst", "MWST %", s.mwst, 0.1)}</div></section>` : ""}
+   <section class="card"><div class="sec-h"><h3>Regieansätze</h3><span class="pill">getrennt von der Kalkulation</span></div>
+    <p class="hint" style="margin:0 0 12px">${esc(R.quelle || "")}${R.quelle ? ". " : ""}Alle Werte lassen sich anpassen. Gilt für Regierapporte dieses ${withCond ? "neuen " : ""}Projekts.</p>
+    <div class="tbl-wrap"><table><thead><tr><th>Personalkategorie</th><th class="n">CHF/h</th><th></th></tr></thead><tbody>
+     ${R.kat.map((k, i) => `<tr><td>${inp("kat", i, "t", k.t, 0, "Kategorie")}</td><td style="width:130px">${inp("kat", i, "v", k.v, 1, "Ansatz CHF pro Stunde")}</td><td>${del("kat", i)}</td></tr>`).join("")}</tbody></table></div>
+    ${ro ? "" : `<button class="btn small" data-radd="kat" style="margin-top:8px">+ Kategorie</button>`}
+    <h4 style="margin:18px 0 8px">Zuschläge auf die Stundenansätze</h4>
+    <div class="tbl-wrap"><table><thead><tr><th>Zuschlag</th><th>Zeit</th><th class="n">%</th><th></th></tr></thead><tbody>
+     ${R.zuschlaege.map((z, i) => `<tr><td>${inp("zuschlaege", i, "t", z.t, 0, "Zuschlag")}</td><td>${inp("zuschlaege", i, "zeit", z.zeit, 0, "Zeit")}</td><td style="width:110px">${inp("zuschlaege", i, "pct", z.pct, 1, "Prozent")}</td><td>${del("zuschlaege", i)}</td></tr>`).join("")}</tbody></table></div>
+    ${ro ? "" : `<button class="btn small" data-radd="zuschlaege" style="margin-top:8px">+ Zuschlag</button>`}
+    <h4 style="margin:18px 0 8px">Fahrzeuge und Transporte</h4>
+    <div class="tbl-wrap"><table><thead><tr><th>Fahrzeug</th><th class="n">CHF</th><th>pro</th><th></th></tr></thead><tbody>
+     ${R.fahrzeuge.map((x, i) => `<tr><td>${inp("fahrzeuge", i, "t", x.t, 0, "Fahrzeug")}</td><td style="width:110px">${inp("fahrzeuge", i, "v", x.v, 1, "Betrag CHF")}</td><td style="width:130px">${inp("fahrzeuge", i, "einh", x.einh, 0, "Einheit")}</td><td>${del("fahrzeuge", i)}</td></tr>`).join("")}</tbody></table></div>
+    ${ro ? "" : `<button class="btn small" data-radd="fahrzeuge" style="margin-top:8px">+ Fahrzeug</button>`}
+    <div class="fields" style="margin-top:16px;max-width:280px;grid-template-columns:1fr"><div class="field"><label for="r-mat">Materialzuschlag Regie %</label><input class="n" id="r-mat" type="number" step="0.1" value="${R.material ?? 0}" ${dis}></div></div></section>`;
+  if (ro) return;
+  el.querySelectorAll("[data-p]").forEach(x => x.onchange = () => { const [a, b] = x.dataset.p.split("."); if (b) s[a][b] = +x.value; else s[a] = +x.value; changed(); });
+  el.querySelectorAll("[data-r]").forEach(x => x.onchange = () => { const [k, i, fld] = x.dataset.r.split(":"); R[k][+i][fld] = x.type === "number" ? +x.value : x.value; changed(); });
+  el.querySelectorAll("[data-rdel]").forEach(b => b.onclick = () => { const [k, i] = b.dataset.rdel.split(":"); R[k].splice(+i, 1); changed(); ansForm(el, s, ro, withCond, changed); });
+  el.querySelectorAll("[data-radd]").forEach(b => b.onclick = () => { const k = b.dataset.radd; R[k].push(k === "kat" ? { t: "Neue Kategorie", v: 0 } : k === "zuschlaege" ? { t: "Neuer Zuschlag", zeit: "", pct: 0 } : { t: "Neues Fahrzeug", v: 0, einh: "km" }); changed(); ansForm(el, s, ro, withCond, changed); });
+  $("#r-mat").onchange = e => { R.material = +e.target.value; changed(); };
 }
 
 /* ---------- Kopfdaten ---------- */
@@ -547,6 +593,7 @@ async function route() {
   try {
     if (h[0] === "passwort") return showChangePw(false);
     if (h[0] === "benutzer" && ME.role === "admin") return await vBenutzer();
+    if (h[0] === "vorlage") return await vVorlage();
     if (h[0] === "p" && h[1]) {
       const id = +h[1];
       if (!PROJ || PROJ.id !== id || h[2] === "positionen") await loadProject(id);

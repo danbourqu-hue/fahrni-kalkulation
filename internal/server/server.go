@@ -73,6 +73,9 @@ func (s *Server) Handler() http.Handler {
 	m.Handle("DELETE /api/positionen/{id}", s.auth(s.deletePosition, true))
 	m.Handle("POST /api/positionen/{id}/uebertragen", s.auth(s.copyCalc, true))
 
+	m.Handle("GET /api/vorlage", s.auth(s.getTemplate, false))
+	m.Handle("PUT /api/vorlage", s.auth(s.putTemplate, true))
+
 	m.Handle("GET /api/benutzer", s.auth(s.listUsers, false))
 	m.Handle("POST /api/benutzer", s.auth(s.createUser, true))
 	m.Handle("PUT /api/benutzer/{id}", s.auth(s.updateUser, true))
@@ -615,4 +618,24 @@ func (s *Server) resetPassword(w http.ResponseWriter, r *http.Request, u store.U
 	}
 	s.st.Audit(u.ID, 0, "benutzer", id, "Passwort zurückgesetzt", "")
 	return writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) getTemplate(w http.ResponseWriter, r *http.Request, u store.User) error {
+	t, err := s.st.Template()
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, t)
+}
+
+func (s *Server) putTemplate(w http.ResponseWriter, r *http.Request, u store.User) error {
+	var t calc.Settings
+	if err := readJSON(r, &t); err != nil {
+		return err
+	}
+	t, err := s.st.SetTemplate(t, u)
+	if err != nil {
+		return bad(err.Error())
+	}
+	return writeJSON(w, t)
 }

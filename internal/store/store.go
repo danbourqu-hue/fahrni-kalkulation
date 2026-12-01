@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS audit(
   id INTEGER PRIMARY KEY, ts TEXT NOT NULL, user_id INTEGER, project_id INTEGER,
   entity TEXT NOT NULL, entity_id INTEGER, action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS audit_project ON audit(project_id, id);
+CREATE TABLE IF NOT EXISTS config(
+  key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by INTEGER);
 `
 
 func Open(dir string) (*Store, error) {
@@ -355,7 +357,7 @@ func (s *Store) CreateProject(p Project, by User) (Project, error) {
 		p.Head = json.RawMessage("{}")
 	}
 	if p.Settings.Rates == nil {
-		p.Settings = calc.DefaultSettings()
+		p.Settings, _ = s.Template() // Projektvorlage, sonst Standardwerte
 	}
 	set, _ := json.Marshal(p.Settings)
 	t := now()
@@ -707,4 +709,37 @@ func stampSettings(old calc.Settings, nw *calc.Settings, by User) {
 			z.By, z.At = o.By, o.At
 		}
 	}
+}
+
+// Template liefert die Projektvorlage (Ansätze, Regie, Konditionen) für neue Projekte.
+func (s *Store) Template() (calc.Settings, error) {
+	t := calc.DefaultSettings()
+	var v string
+	err := s.db.QueryRow("SELECT value FROM config WHERE key='vorlage'").Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return t, nil
+	}
+	if err != nil {
+		return t, err
+	}
+	json.Unmarshal([]byte(v), &t)
+	return t, nil
+}
+
+// SetTemplate speichert die Projektvorlage. Projektbezogenes (Zuschläge, Pauschalabzug) bleibt draussen.
+func (s *Store) SetTemplate(t calc.Settings, by User) (calc.Settings, error) {
+	if t.Rates == nil || t.TB == nil {
+		return t, errors.New("Vorlage unvollständig")
+	}
+	t.Zuschlaege, t.Pauschalabzug, t.PauschalNote = nil, 0, ""
+	if t.Regie == nil {
+		t.Regie = calc.DefaultRegie()
+	}
+	v, _ := json.Marshal(t)
+	_, err := s.db.Exec(`INSERT INTO config(key,value,updated_at,updated_by) VALUES('vorlage',?,?,?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at, updated_by=excluded.updated_by`, string(v), now(), by.ID)
+	if err == nil {
+		s.Audit(by.ID, 0, "vorlage", 0, "Projektvorlage gespeichert", "")
+	}
+	return t, err
 }

@@ -86,6 +86,67 @@ type Settings struct {
 	MWST          float64            `json:"mwst"`
 	Finanz        float64            `json:"finanz"`
 	Zuschlaege    []Zuschlag         `json:"zuschlaege"`
+	Regie         *Regie             `json:"regie,omitempty"`
+}
+
+// Regie sind die Ansätze für Regiearbeiten, getrennt von den Kalkulationsansätzen.
+type Regie struct {
+	Quelle     string          `json:"quelle,omitempty"`
+	Kat        []RegieKat      `json:"kat"`
+	Zuschlaege []RegieZuschlag `json:"zuschlaege"`
+	Fahrzeuge  []RegieFahrzeug `json:"fahrzeuge"`
+	Material   float64         `json:"material"` // Zuschlag % auf Material in Regie
+}
+
+// RegieKat ist ein Stundenansatz pro Personalkategorie (CHF/h exkl. MWST).
+type RegieKat struct {
+	Text string  `json:"t"`
+	CHF  float64 `json:"v"`
+}
+
+// RegieZuschlag ist ein prozentualer Zuschlag auf die Stundenansätze (Abend, Nacht …).
+type RegieZuschlag struct {
+	Text string  `json:"t"`
+	Zeit string  `json:"zeit,omitempty"`
+	Pct  float64 `json:"pct"`
+}
+
+// RegieFahrzeug ist ein Fahrzeug- oder Transportansatz.
+type RegieFahrzeug struct {
+	Text string  `json:"t"`
+	CHF  float64 `json:"v"`
+	Einh string  `json:"einh"`
+}
+
+// DefaultRegie: Regiepreisempfehlungen 2026 von AM Suisse Nordwest (exkl. 8.1 % MWST) als Startwerte.
+func DefaultRegie() *Regie {
+	return &Regie{
+		Quelle: "Startwerte: AM Suisse Nordwest, Regiepreisempfehlungen gültig ab 1.1.2026, exkl. MWST",
+		Kat: []RegieKat{
+			{"Metallbau-Techniker, Metallbau-Meister HF", 166},
+			{"Metallbauplaner / Projektleiter", 148},
+			{"Vorarbeiter, Chefmonteur", 139},
+			{"Metallbauer, Monteur, Schweisser EFZ", 126},
+			{"Metallbaupraktiker EBA", 105},
+			{"Angelernte", 98},
+			{"Lernende", 60},
+			{"Reparatur- und Unterhaltsarbeiten (Einheitsansatz)", 155},
+		},
+		Zuschlaege: []RegieZuschlag{
+			{"Abend", "Mo–Fr 20–23 Uhr", 25},
+			{"Nacht", "Mo–Sa 23–6 Uhr", 50},
+			{"Samstag", "Sa 6–18 Uhr", 25},
+			{"Samstag ab 18 Uhr, Sonn- und Feiertag", "0–24 Uhr", 100},
+			{"Überstunden", "über 8 h pro Tag", 25},
+		},
+		Fahrzeuge: []RegieFahrzeug{
+			{"Servicefahrzeug pauschal bis 5 km", 25, "Pauschale"},
+			{"Servicefahrzeug jeder weitere km", 3, "km"},
+			{"PW", 2.5, "km"},
+			{"Servicewagen", 3, "km"},
+			{"Autotransport bis 3.5 t", 4, "km"},
+		},
+	}
 }
 
 // Zuschlag ist ein von Hand eingesetzter Betrag im Budget, der keiner Position gehört.
@@ -103,7 +164,7 @@ func DefaultSettings() Settings {
 		Rates:     map[string]float64{"blech": 75, "fab": 75, "mon": 70, "glas": 70, "tb": 90},
 		TB:        map[string]float64{"1": 12, "2": 6, "3": 3},
 		Transport: 3.5, DB: 16.7, Rabatt: 0, Skonto: 0, Bauabzug: 0, Pauschalabzug: 0,
-		MWST: 8.1, Finanz: 0.8,
+		MWST: 8.1, Finanz: 0.8, Regie: DefaultRegie(),
 	}
 }
 
