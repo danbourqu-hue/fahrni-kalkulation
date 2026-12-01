@@ -430,7 +430,7 @@ async function vAbschluss(dbi) {
   const s = S(), DBs = s.detailbudgets || [], D = dbi != null && dbi !== "" ? DBs[+dbi] : null;
   const ro = (!canEdit() || D) ? "disabled" : "";
   const { total: T } = await api("GET", `/api/projekte/${PROJ.id}/total` + (D ? `?ids=${D.ids.join(",") || "0"}` : ""));
-  const dbBar = `<div class="card" style="display:flex;flex-direction:column;gap:10px"><div class="spread"><div class="eyebrow">Budget für</div>${canEdit() ? `<div class="row">${D ? `<a class="btn small" href="#/p/${PROJ.id}/detailbudget/${dbi}">Auswahl ändern</a><button class="btn small ghost" id="dbDel">Löschen</button>` : ""}<a class="btn small primary" href="#/p/${PROJ.id}/detailbudget/neu">+ Detailbudget</a></div>` : ""}</div>
+  const dbBar = `<div class="card" style="display:flex;flex-direction:column;gap:10px"><div class="spread"><div class="eyebrow">Budget für</div><div class="row"><button class="btn small" id="prt" title="Druckt das gewählte Budget. Im Druckfenster «Als PDF speichern» wählen für eine PDF-Datei.">Drucken / PDF</button>${canEdit() ? `${D ? `<a class="btn small" href="#/p/${PROJ.id}/detailbudget/${dbi}">Auswahl ändern</a><button class="btn small ghost" id="dbDel">Löschen</button>` : ""}<a class="btn small primary" href="#/p/${PROJ.id}/detailbudget/neu">+ Detailbudget</a>` : ""}</div></div>
     <div class="chips"><a class="chip" href="#/p/${PROJ.id}/abschluss" aria-pressed="${!D}">Ganzes Projekt</a>${DBs.map((d, i) => `<a class="chip" href="#/p/${PROJ.id}/abschluss/${i}" aria-pressed="${D === d}">${esc(d.name)} · ${(d.produkt || d.zeile) && !d.name.includes(prodName({ produkt: d.produkt, zeile: d.zeile })) ? esc(prodName({ produkt: d.produkt, zeile: d.zeile })) + " · " : ""}${d.ids.length} Pos.</a>`).join("")}</div>
     ${D ? `<p class="hint" style="margin:0">Detailbudget «${esc(D.name)}»: ${d_count(D)} Positionen${D.note ? " · " + esc(D.note) : ""}. Konditionen wie im ganzen Projekt, ohne Projekt-Zuschläge und Pauschalabzug.</p>` : ""}</div>`;
   const rows = GROUPS.map(g => ({ ...g, v: T.by_group[g.k] || 0 })).filter(g => g.v);
@@ -459,6 +459,7 @@ async function vAbschluss(dbi) {
      ${D ? "" : `<div class="l ind${T.pauschalabzug ? " ovr" : ""}" ${s.pauschalabzug_note ? `title="${esc(s.pauschalabzug_note)}"` : ""}><span>− Abzug pauschal${s.pauschalabzug_note ? ` <span class="calcd">· ${esc(s.pauschalabzug_note)}</span>` : ""}</span><span>${chf(T.pauschalabzug, 2)}</span></div>`}<div class="l sub"><span>Netto exkl. MWST</span><span>${chf(T.netto, 2)}</span></div>
      <div class="l ind"><span>+ MWST ${s.mwst}%</span><span>${chf(T.mwst, 2)}</span></div><div class="ep"><span class="muted">Netto inkl. MWST</span><b style="font-size:1.6rem">${chf(T.inkl, 2)}</b></div></div></section></aside></div>${D ? "" : manList(T)}`;
   V.querySelectorAll("[data-goto]").forEach(tr => tr.onclick = () => location.hash = `#/p/${PROJ.id}/erfassung/${tr.dataset.goto}`);
+  $("#prt").onclick = () => printBudget(D, T);
   if (D && $("#dbDel")) $("#dbDel").onclick = () => confirmDlg(`Detailbudget «${D.name}» löschen? Die Positionen bleiben unverändert.`, "Löschen", async () => { DBs.splice(+dbi, 1); await saveProject(); location.hash = `#/p/${PROJ.id}/abschluss`; });
   if (ro) return;
   ["rabatt", "skonto", "bauabzug", "pauschalabzug", "mwst"].forEach(k => $("#s-" + k).onchange = e => { s[k] = +e.target.value; if (k === "pauschalabzug" && !s[k]) delete s.pauschalabzug_note; saveProject().then(vAbschluss); });
@@ -555,11 +556,14 @@ function prodOf(p, P) { let chf = 0, qty = 0; const st = +p.stk || 0;
   p.lines.forEach(l => { if (prodMatch(l, P)) { chf += Calc.lineTotal(l, p) * st; qty += Calc.qty(l, p) * st; } }); return { chf, qty }; }
 function prodSum(L, P) { return L.reduce((a, p) => { const x = prodOf(p, P); a.chf += x.chf; a.qty += x.qty; return a; }, { chf: 0, qty: 0 }); }
 // Karte im Abschluss: Zielpreis Einkauf, aufgeteilt nach Bezeichnung, mit Excel-Liste für die Lieferantenanfrage.
-function einkaufCard(D) {
+function einkaufData(D) {
   const P = { produkt: D.produkt || "", zeile: D.zeile || "" }, ids = new Set(D.ids), L = POS.filter(p => ids.has(p.id)), T = prodSum(L, P);
   const by = {}; L.forEach(p => p.lines.forEach(l => { if (!prodMatch(l, P)) return; const k = !l.t || l.t === l.g ? l.g : l.g + " · " + l.t, st = +p.stk || 0;
     const b = by[k] = by[k] || { k, n: 0, qty: 0, chf: 0 }; b.n++; b.qty += Calc.qty(l, p) * st; b.chf += Calc.lineTotal(l, p) * st; }));
-  const rows = Object.values(by).sort((a, b) => b.chf - a.chf);
+  return { P, L, T, rows: Object.values(by).sort((a, b) => b.chf - a.chf) };
+}
+function einkaufCard(D) {
+  const { P, L, T, rows } = einkaufData(D);
   const q = new URLSearchParams({ g: P.produkt, t: P.zeile, ids: D.ids.join(",") });
   return `<section class="card" style="border:2px solid var(--accent)"><div class="spread"><div><div class="eyebrow">Zielpreis Einkauf</div><h3>${esc(prodName(P))}</h3></div>
     <div style="text-align:right"><b style="font-size:1.8rem">CHF ${chf(T.chf)}</b><div class="muted" style="font-size:.85rem">${rows.length === 1 && T.qty ? `Menge ${n3(T.qty)} · Ø CHF ${chf(T.chf / T.qty, 2)} pro Einheit` : `${rows.length} Bezeichnungen · ${L.length} Positionen`}</div></div></div>
@@ -568,6 +572,64 @@ function einkaufCard(D) {
     <div class="row" style="margin-top:12px"><a class="btn primary" href="/api/projekte/${PROJ.id}/einkauf.xlsx?${q}" download>Excel für Lieferantenanfrage</a>
     <span class="hint" style="margin:0">Blatt «Anfrage» ohne Preise zum Versenden, Blatt «Zielpreis intern» mit den kalkulierten Preisen je Position.</span></div></section>`;
 }
+/* ---------- Drucken / PDF ---------- */
+// Baut ein schlichtes A4-Dokument in #print und öffnet das Druckfenster des Browsers.
+// Dort wählt man den Drucker oder «Als PDF speichern».
+async function printBudget(D, T) {
+  try { await people(); } catch (e) { /* Name des PL fehlt dann im Ausdruck */ }
+  const s = S(), p = PROJ, h = p.head || {};
+  const rows = GROUPS.map(g => ({ ...g, v: T.by_group[g.k] || 0 })).filter(g => g.v);
+  const pct = v => T.netto ? (v / T.netto * 100).toFixed(1) + " %" : "";
+  const tr = (l, v, cls) => `<tr${cls ? ` class="${cls}"` : ""}><td>${l}</td><td class="n">${chf(v)}</td><td class="n">${pct(v)}</td></tr>`;
+  const matFremd = rows.reduce((a, g) => a + g.v, 0) + T.zuschlaege + T.transport + T.finanz;
+  const zs = D ? [] : (s.zuschlaege || []);
+  const title = D ? `Detailbudget «${D.name}»` : "Budget";
+  const meta = [["Projekt", p.name], ["Kalk-Nr.", p.kalk_nr], ["Ort", p.ort], ["Bauherr", h.bauherr], ["BKP", [h.bkp, h.bkp_text].filter(Boolean).join(" ")],
+    ["Projektleiter", personName(p.pl)], ["Stand", new Date().toLocaleString("de-CH", { dateStyle: "medium", timeStyle: "short" })], ["Gedruckt von", ME.name]].filter(r => r[1]);
+  let html = `<header class="pr-head"><img src="logo.png" alt="FAHRNI façade systems"><div><div class="pr-eyebrow">Fahrni Kalkulation · Status ${esc(STATUS[p.status] || "")}</div><h1>${esc(title)}</h1></div></header>
+   <table class="pr-meta">${meta.map(r => `<tr><th>${esc(r[0])}</th><td>${esc(r[1])}</td></tr>`).join("")}</table>
+   ${D ? `<p class="pr-note">${d_count(D)} Positionen${D.note ? " · " + esc(D.note) : ""}. Konditionen wie im ganzen Projekt, ohne Projekt-Zuschläge und Pauschalabzug.</p>` : ""}
+   <h2>Offertsumme</h2><table class="pr-t pr-sum"><tbody>
+    <tr><td>Brutto exkl. MWST</td><td class="n">${chf(T.brutto, 2)}</td></tr>
+    <tr class="ind"><td>− Rabatt ${s.rabatt} %</td><td class="n">${chf(T.rabatt, 2)}</td></tr>
+    <tr class="ind"><td>− Skonto ${s.skonto} %</td><td class="n">${chf(T.skonto, 2)}</td></tr>
+    <tr class="ind"><td>− Bauabzüge ${n3(s.bauabzug)} %</td><td class="n">${chf(T.bauabzug, 2)}</td></tr>
+    ${D ? "" : `<tr class="ind${T.pauschalabzug ? " ovr" : ""}"><td>− Abzug pauschal${s.pauschalabzug_note ? " · " + esc(s.pauschalabzug_note) : ""}</td><td class="n">${chf(T.pauschalabzug, 2)}</td></tr>`}
+    <tr class="sub"><td>Netto exkl. MWST</td><td class="n">${chf(T.netto, 2)}</td></tr>
+    <tr class="ind"><td>+ MWST ${s.mwst} %</td><td class="n">${chf(T.mwst, 2)}</td></tr>
+    <tr class="tot"><td>Netto inkl. MWST</td><td class="n">${chf(T.inkl, 2)}</td></tr></tbody></table>
+   <h2>Kosten nach Konto</h2><table class="pr-t"><thead><tr><th>Konto</th><th class="n">CHF</th><th class="n">% Netto</th></tr></thead><tbody>
+    ${rows.map(g => tr(esc(g.konto), g.v)).join("")}
+    ${zs.map(z => tr(`✎ Zuschlag: ${esc(z.t)}${z.note ? " · " + esc(z.note) : ""}`, z.v, "ovr")).join("")}
+    ${tr("36150+36300 Transport / Kran", T.transport)}${tr(`36900 Betrieb + Finanzkosten ${s.finanz} %`, T.finanz)}
+    ${tr("<b>1) Material + Fremdaufwand</b>", matFremd, "sub")}
+    ${LABOR.map(l => tr(`${l.n} · ${chf(T.hours[l.k] || 0)} h × ${s.rates[l.k]}`, T.arbeit_chf[l.k] || 0)).join("")}
+    ${tr(`TB / AVOR · ${chf(T.tb / (s.rates.tb || 1))} h × ${s.rates.tb}`, T.tb)}
+    ${tr("Total direkte Kosten", T.direkt, "ft")}<tr class="ft${T.db_chf < 0 ? " bad" : ""}"><td>Deckungsbeitrag (Netto − direkte Kosten)</td><td class="n">${chf(T.db_chf)}</td><td class="n">${T.db_pct.toFixed(1)} %</td></tr></tbody></table>
+   ${T.db_chf < 0 ? `<p class="pr-warn">Achtung: Kalkuliert sind ${s.db} % Deckungsbeitrag. Nach den Abzügen bleibt ein negativer DB von CHF ${chf(T.db_chf)}.</p>` : ""}`;
+  if (D && (D.produkt || D.zeile)) {
+    const E = einkaufData(D);
+    html += `<h2>Zielpreis Einkauf · ${esc(prodName(E.P))}</h2><table class="pr-t"><thead><tr><th>Bezeichnung</th><th class="n">Zeilen</th><th class="n">Menge</th><th class="n">Ø EP</th><th class="n">CHF</th></tr></thead><tbody>
+     ${E.rows.map(r => `<tr><td>${esc(r.k)}</td><td class="n">${r.n}</td><td class="n">${n3(r.qty)}</td><td class="n">${r.qty ? chf(r.chf / r.qty, 2) : ""}</td><td class="n">${chf(r.chf)}</td></tr>`).join("")}
+     <tr class="ft"><td>Total</td><td></td><td class="n">${E.rows.length === 1 ? n3(E.T.qty) : ""}</td><td></td><td class="n">${chf(E.T.chf)}</td></tr></tbody></table>`;
+  }
+  if (D) {
+    const ids = new Set(D.ids), L = POS.filter(q => ids.has(q.id));
+    let sum = 0;
+    html += `<h2 class="pr-break">Positionen im Detailbudget</h2><table class="pr-t pr-pos"><thead><tr><th>Pos.</th><th>Typ</th><th>Bezeichnung</th><th>Ort</th><th class="n">Stk.</th><th class="n">EP CHF</th><th class="n">GP CHF</th></tr></thead><tbody>
+     ${L.map(q => { const c = calcP(q); sum += c.gp; return `<tr><td class="mono">${esc(q.pos)}</td><td>${esc(q.typ || "")}</td><td>${esc(q.typtitle || q.text || "")}</td><td>${esc(q.ort || "")}</td><td class="n">${q.stk}</td><td class="n${c.manuell ? " ovr" : ""}">${c.manuell ? "✎ " : ""}${chf(c.ep)}</td><td class="n">${chf(c.gp)}</td></tr>`; }).join("")}
+     <tr class="ft"><td colspan="6">Total Brutto</td><td class="n">${chf(sum)}</td></tr></tbody></table>`;
+  }
+  html += `<p class="pr-foot">Fahrni Kalkulation · ${esc(p.kalk_nr || "")} ${esc(p.name)} · ${esc(title)}. <span class="ovr">✎</span> = von Hand eingegebene Zahl.</p>`;
+  const el = $("#print"); el.innerHTML = html;
+  const old = document.title; document.title = [D ? "Detailbudget " + D.name : "Budget", p.kalk_nr, p.name].filter(Boolean).join(" ");
+  const done = () => { document.title = old; el.innerHTML = ""; window.removeEventListener("afterprint", done); };
+  window.addEventListener("afterprint", done);
+  const img = el.querySelector("img");
+  const go = () => window.print();
+  if (img && !img.complete) { img.onload = img.onerror = go; } else go();
+}
+
 async function saveProject() {
   try { const out = await api("PUT", `/api/projekte/${PROJ.id}`, PROJ); PROJ = out; toast("Gespeichert."); }
   catch (e) { if (e.status === 409) { toast("Jemand anderes hat das Projekt inzwischen geändert. Die aktuelle Version wird geladen."); await loadProject(PROJ.id); } else fail(e); }

@@ -201,3 +201,39 @@ td.ovr,span.ovr{border-radius:4px;padding:1px 6px}
 .legend-ovr i{width:14px;height:14px;border-radius:3px;background:var(--ovr-soft);border:1px solid var(--ovr-line)}
 
 a.chip{text-decoration:none;color:var(--fg)}
+
+/* ---------- Druck / PDF ---------- */
+#print{display:none}
+@media print{
+  @page{size:A4;margin:14mm 14mm 16mm;@bottom-right{content:"Seite " counter(page) " von " counter(pages);font-size:8pt;font-family:Arial,sans-serif;color:#555}}
+  html,body{background:#fff!important;color:#1f2226}
+  body>*:not(#print){display:none!important}
+  #print{display:block;font-size:9.5pt;line-height:1.35;font-family:inherit;color:#1f2226;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  #print h1{font-size:20pt;margin:2pt 0 0;font-weight:700}
+  #print h2{font-size:12pt;margin:14pt 0 5pt;font-weight:600;border-bottom:1.5pt solid #33373d;padding-bottom:2pt;break-after:avoid}
+  #print .pr-break{break-before:page}
+  #print .pr-head{display:flex;align-items:center;gap:14pt;border-bottom:3pt solid #33373d;padding-bottom:8pt;margin-bottom:8pt}
+  #print .pr-head img{height:34pt}
+  #print .pr-eyebrow{font-size:8pt;letter-spacing:1.2pt;text-transform:uppercase;color:#55595f}
+  #print table{border-collapse:collapse;width:100%}
+  #print .pr-meta{width:auto;margin-bottom:4pt}
+  #print .pr-meta th{text-align:left;font-weight:600;padding:1pt 14pt 1pt 0;color:#55595f}
+  #print .pr-meta td{padding:1pt 0}
+  #print .pr-t th,#print .pr-t td{padding:2.5pt 4pt;border-bottom:.5pt solid #d3d6da;text-align:left;vertical-align:top}
+  #print .pr-t thead th{font-size:8pt;text-transform:uppercase;letter-spacing:.6pt;color:#55595f;border-bottom:1pt solid #33373d}
+  #print .pr-t tr.ft td{font-weight:700;border-top:1pt solid #33373d;border-bottom:none}
+  #print .pr-t tr{break-inside:avoid}
+  #print .n{text-align:right!important;font-variant-numeric:tabular-nums;white-space:nowrap}
+  #print .pr-sum{width:60%}
+  #print .pr-sum .ind td:first-child{padding-left:14pt;color:#55595f}
+  #print .pr-sum .sub td,#print .pr-t .sub td{font-weight:700}
+  #print .pr-sum .tot td{font-weight:700;font-size:11pt;border-top:1pt solid #33373d;border-bottom:none}
+  #print .pr-pos{font-size:8.5pt}
+  #print .pr-pos td:nth-child(2),#print .pr-pos td:first-child{white-space:nowrap}
+  #print .ovr{background:#fff3c4}
+  #print .bad td{color:#a42a2a}
+  #print .pr-warn{color:#a42a2a;font-weight:600;margin:6pt 0}
+  #print .pr-note,#print .pr-foot{color:#55595f;font-size:8.5pt;margin:4pt 0}
+  #print .pr-foot{margin-top:14pt}
+  #print .mono{font-family:ui-monospace,Consolas,monospace}
+}
