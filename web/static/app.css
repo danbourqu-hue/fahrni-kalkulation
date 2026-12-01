@@ -1,5 +1,11 @@
 
 /* Layout: Werkbank. Linke Navigation (Projekt-Arbeitsschritte), Hauptfläche mit Kacheln; Erfassung = Tabellen links, Preisaufbau rechts */
+/* Frutiger (Hausschrift Fahrni): Dateien liegen nur lokal in fonts/frutiger (lizenzpflichtig, nicht im Git).
+   Fehlen sie beim Bauen, zeigt die App automatisch die Ersatzschrift Hind. */
+@font-face{font-family:"Frutiger Fahrni";src:url(fonts/frutiger/frutiger-55-roman.woff2) format("woff2");font-weight:400;font-style:normal;font-display:swap}
+@font-face{font-family:"Frutiger Fahrni";src:url(fonts/frutiger/frutiger-56-italic.woff2) format("woff2");font-weight:400;font-style:italic;font-display:swap}
+@font-face{font-family:"Frutiger Fahrni";src:url(fonts/frutiger/frutiger-65-bold.woff2) format("woff2");font-weight:600 700;font-style:normal;font-display:swap}
+@font-face{font-family:"Frutiger Fahrni";src:url(fonts/frutiger/frutiger-75-black.woff2) format("woff2");font-weight:800 900;font-style:normal;font-display:swap}
 /* Fonts lokal eingebettet (keine externen Verbindungen). Frutiger wie auf der Website, falls installiert, sonst Hind. */
 @font-face{font-family:"Hind";src:url(fonts/hind-400.woff2) format("woff2");font-weight:400;font-display:swap}
 @font-face{font-family:"Hind";src:url(fonts/hind-500.woff2) format("woff2");font-weight:500;font-display:swap}
@@ -10,16 +16,13 @@
   --bg:#d9dde5; --surface:#eef0f4; --surface2:#e1e5ec; --fg:#1b1f2c; --muted:#565d70; --line:#c6ccd8;
   --accent:#001489; --accent-soft:#d6dbf3; --accent-ink:#ffffff; --accent-hover:#0a22b8;
   --good:#2b7a4b; --good-soft:#d5eadb; --warn:#a9581c; --warn-soft:#f0dfd0; --bad:#b0281f; --bad-soft:#f1d6d3; --ovr:#6e4d00; --ovr-soft:#f6e3a1; --ovr-line:#d29e00;
-  --f-display:"Frutiger LT Pro",Frutiger,"Hind","Segoe UI",Arial,sans-serif;
-  --f-body:"Frutiger LT Pro",Frutiger,"Hind","Segoe UI",Arial,sans-serif;
+  --f-display:"Frutiger Fahrni","Frutiger LT Pro",Frutiger,"Hind","Segoe UI",Arial,sans-serif;
+  --f-body:"Frutiger Fahrni","Frutiger LT Pro",Frutiger,"Hind","Segoe UI",Arial,sans-serif;
   --f-mono:"Cascadia Mono",Consolas,ui-monospace,Menlo,monospace;
   --r:16px;
   color-scheme:light;
 }
-@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
-  --bg:#12141d; --surface:#1b1e2b; --surface2:#252937; --fg:#e3e5ec; --muted:#9a9fb1; --line:#30354a;
-  --accent:#8d9bff; --accent-soft:#232a55; --accent-ink:#0b0f2a; --accent-hover:#a9b4ff;
-  --good:#6cc48f; --good-soft:#163323; --warn:#e5a06a; --warn-soft:#3a2817; --bad:#f07d73; --bad-soft:#3d1c19; --ovr:#f5cd55; --ovr-soft:#3a3012; --ovr-line:#c99a1a; color-scheme:dark}}
+/* Entscheid 1.12.2026: immer helles Design, auch wenn Windows auf «Dunkel» steht. */
 :root[data-theme="dark"]{
   --bg:#12141d; --surface:#1b1e2b; --surface2:#252937; --fg:#e3e5ec; --muted:#9a9fb1; --line:#30354a;
   --accent:#8d9bff; --accent-soft:#232a55; --accent-ink:#0b0f2a; --accent-hover:#a9b4ff;
@@ -34,10 +37,9 @@ button{cursor:pointer}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .app{display:grid;grid-template-columns:220px 1fr;min-height:100vh}
 nav.side{background:var(--surface);border-right:1px solid var(--line);padding-block:20px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:16px;position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:20px}
-.brand{display:flex;align-items:center;gap:10px;font-family:var(--f-display)}
-.logo-mark{flex:none;display:grid;place-items:center;width:40px;height:40px;border-radius:50%;background:var(--accent);color:var(--accent-ink);font-weight:700;font-style:italic;font-size:21px;line-height:1}
-.logo-name{display:grid;font-weight:700;font-size:15px;line-height:1.05;letter-spacing:.05em}
-.brand small{display:block;font-family:var(--f-body);font-weight:400;font-size:11px;color:var(--muted);letter-spacing:.02em;margin-top:3px}
+.brand{display:flex;flex-direction:column;align-items:flex-start;gap:6px;font-family:var(--f-display)}
+.brand img{display:block;width:100%;max-width:180px;height:auto}
+.brand small{display:block;font-family:var(--f-body);font-weight:600;font-size:11px;color:var(--muted);letter-spacing:.14em;text-transform:uppercase;padding-left:2px}
 .navlist{display:flex;flex-direction:column;gap:4px}
 .navlist a{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:999px;color:var(--fg);text-decoration:none;font-weight:500}
 .navlist a .step{font-family:var(--f-mono);font-size:.72rem;color:var(--muted);width:18px}
@@ -156,6 +158,7 @@ tfoot td{font-weight:600;background:var(--surface2)}
   nav.side{position:sticky;top:env(safe-area-inset-top,0px);height:auto;z-index:5;flex-direction:row;align-items:center;padding-block:10px;padding-right:max(16px,env(safe-area-inset-right,0px));border-right:0;border-bottom:1px solid var(--line);overflow-x:auto;gap:12px}
   body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;background:var(--surface)}
   .brand small,.side .foot{display:none}
+  .brand img{max-width:120px}
   .navlist{flex-direction:row}
   .navlist a{white-space:nowrap;padding:7px 10px}
   .navlist a .step{display:none}
@@ -196,3 +199,5 @@ td.ovr,span.ovr{border-radius:4px;padding:1px 6px}
 .wf .l.ovr .calcd{color:var(--ovr)}
 .legend-ovr{display:inline-flex;align-items:center;gap:6px;font-size:.8rem;color:var(--muted)}
 .legend-ovr i{width:14px;height:14px;border-radius:3px;background:var(--ovr-soft);border:1px solid var(--ovr-line)}
+
+a.chip{text-decoration:none;color:var(--fg)}

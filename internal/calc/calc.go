@@ -87,6 +87,14 @@ type Settings struct {
 	Finanz        float64            `json:"finanz"`
 	Zuschlaege    []Zuschlag         `json:"zuschlaege"`
 	Regie         *Regie             `json:"regie,omitempty"`
+	Detailbudgets []Detailbudget     `json:"detailbudgets,omitempty"`
+}
+
+// Detailbudget ist ein Budget für eine Auswahl von Positionen (z. B. Haus A, Etappe 1).
+type Detailbudget struct {
+	Name string  `json:"name"`
+	IDs  []int64 `json:"ids"`
+	Note string  `json:"note,omitempty"` // womit ausgewählt wurde (Filter)
 }
 
 // Regie sind die Ansätze für Regiearbeiten, getrennt von den Kalkulationsansätzen.

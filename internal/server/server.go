@@ -357,11 +357,40 @@ func (s *Server) totals(w http.ResponseWriter, r *http.Request, u store.User) er
 	if err != nil {
 		return err
 	}
+	if q := r.URL.Query().Get("ids"); q != "" { // Detailbudget: nur ausgewählte Positionen
+		return s.detailTotals(w, p, q)
+	}
 	sm, err := s.summarize(p)
 	if err != nil {
 		return err
 	}
 	return writeJSON(w, sm)
+}
+
+// detailTotals rechnet das Budget nur für die gewählten Positionen, mit den Konditionen des Projekts.
+// Zuschläge und Pauschalabzug gehören zum ganzen Projekt und bleiben draussen.
+func (s *Server) detailTotals(w http.ResponseWriter, p store.Project, q string) error {
+	want := map[int64]bool{}
+	for _, f := range strings.Split(q, ",") {
+		if n, err := strconv.ParseInt(strings.TrimSpace(f), 10, 64); err == nil {
+			want[n] = true
+		}
+	}
+	ps, err := s.st.Positions(p.ID)
+	if err != nil {
+		return err
+	}
+	var cps []calc.Position
+	typen := map[string]bool{}
+	for _, x := range ps {
+		if want[x.ID] {
+			cps = append(cps, x.Calc())
+			typen[x.Typ] = true
+		}
+	}
+	set := p.Settings
+	set.Zuschlaege, set.Pauschalabzug = nil, 0
+	return writeJSON(w, projectSummary{Project: p, Positionen: len(cps), Typen: len(typen), Total: calc.Sum(cps, set)})
 }
 
 func (s *Server) audit(w http.ResponseWriter, r *http.Request, u store.User) error {
