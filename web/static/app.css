@@ -206,9 +206,11 @@ a.chip{text-decoration:none;color:var(--fg)}
 #print{display:none}
 @media print{
   @page{size:A4;margin:14mm 14mm 16mm;@bottom-right{content:"Seite " counter(page) " von " counter(pages);font-size:8pt;font-family:Arial,sans-serif;color:#555}}
-  html,body{background:#fff!important;color:#1f2226}
+  html,body{background:#fff!important;color:#1f2226;margin:0!important;padding:0!important;display:block!important;height:auto!important;overflow:visible!important}
   body>*:not(#print){display:none!important}
-  #print{display:block;font-size:9.5pt;line-height:1.35;font-family:inherit;color:#1f2226;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  #print,#print *{all:revert}
+  #print *{box-sizing:border-box}
+  #print{display:block;font-size:9.5pt;line-height:1.35;font-family:"Frutiger Fahrni",Hind,Arial,sans-serif;margin:0;padding:0;color:#1f2226;-webkit-print-color-adjust:exact;print-color-adjust:exact}
   #print h1{font-size:20pt;margin:2pt 0 0;font-weight:700}
   #print h2{font-size:12pt;margin:14pt 0 5pt;font-weight:600;border-bottom:1.5pt solid #33373d;padding-bottom:2pt;break-after:avoid}
   #print .pr-break{break-before:page}
@@ -217,8 +219,9 @@ a.chip{text-decoration:none;color:var(--fg)}
   #print .pr-eyebrow{font-size:8pt;letter-spacing:1.2pt;text-transform:uppercase;color:#55595f}
   #print table{border-collapse:collapse;width:100%}
   #print .pr-meta{width:auto;margin-bottom:4pt}
-  #print .pr-meta th{text-align:left;font-weight:600;padding:1pt 14pt 1pt 0;color:#55595f}
-  #print .pr-meta td{padding:1pt 0}
+  #print .pr-meta th{text-align:left;font-weight:600;font-size:8pt;text-transform:uppercase;letter-spacing:.5pt;padding:1pt 14pt 1pt 0;color:#55595f;background:none}
+  #print .pr-meta td{padding:1pt 0;border:none}
+  #print p{margin:4pt 0}
   #print .pr-t th,#print .pr-t td{padding:2.5pt 4pt;border-bottom:.5pt solid #d3d6da;text-align:left;vertical-align:top}
   #print .pr-t thead th{font-size:8pt;text-transform:uppercase;letter-spacing:.6pt;color:#55595f;border-bottom:1pt solid #33373d}
   #print .pr-t tr.ft td{font-weight:700;border-top:1pt solid #33373d;border-bottom:none}
