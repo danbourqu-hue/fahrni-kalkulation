@@ -33,3 +33,14 @@ func TestInRoundAbzug(t *testing.T) {
 		t.Fatal("Standardformel fälschlich erkannt")
 	}
 }
+
+func TestFactorFormel(t *testing.T) {
+	for _, c := range []struct {
+		in string
+		ok bool
+	}{{"Total_Oberfläche_3/100*99", true}, {"Total_Glas*0.98", true}, {"+Budget_Betrag*0.8%", false}, {"Total_Material_4+35400", false}} {
+		if got := reFactor.MatchString(c.in); got != c.ok {
+			t.Errorf("%q: %v, erwartet %v", c.in, got, c.ok)
+		}
+	}
+}

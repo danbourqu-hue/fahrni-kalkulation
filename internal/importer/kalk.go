@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -58,11 +59,20 @@ func ParseKalkulation(r io.Reader) (KalkResult, error) {
 	for r := 8; r < len(devi); r++ {
 		idx, ok := devi.f(r, col("A"))
 		text := devi.s(r, col("E"))
-		posV, hasPos := devi.f(r, col("B"))
-		if !ok || !hasPos || idx < 1 {
+		pos := devi.s(r, col("B"))
+		if posV, isNum := devi.f(r, col("B")); isNum {
+			pos = fmtPos(posV)
+		}
+		// Unterpositionen ohne Pos.-Nummer zählen im Excel mit, sobald Stück und Preis eingetragen sind.
+		sub := pos == "" && text != "" && devi.n(r, col("D")) != 0 && devi.n(r, col("M")) != 0
+		if !ok || (pos == "" && !sub) || idx < 1 {
 			continue
 		}
-		p := store.Position{Pos: fmtPos(posV), Text: text, TB: int(devi.n(r, col("C"))), Stk: devi.n(r, col("D")), Einh: "Stk"}
+		einh := devi.s(r, col("G"))
+		if einh == "" {
+			einh = "Stk"
+		}
+		p := store.Position{Pos: pos, Text: text, TB: int(devi.n(r, col("C"))), Stk: devi.n(r, col("D")), Einh: einh}
 		if b, ok := devi.f(r, col("H")); ok {
 			p.B = &b
 		}
@@ -215,7 +225,7 @@ func Merge(existing []store.Position, kalk []store.Position) (updated []store.Po
 	for _, k := range kalk {
 		found := -1
 		for i, e := range existing {
-			if !used[i] && e.Pos == k.Pos {
+			if !used[i] && k.Pos != "" && e.Pos == k.Pos {
 				found = i
 				break
 			}
@@ -340,6 +350,9 @@ var reTrailing = regexp.MustCompile(`^=?(.*[A-Za-z0-9_)\]])\s*([+-])\s*(\d+(?:\.
 
 // budgetOverrides findet im Blatt «Budget» Zahlen, die in Formeln dazugerechnet oder abgezogen werden
 // (z. B. =Total_Material_4+28300 oder =G20-G21-300).
+// reFactor findet ein Konto, das mit einem Faktor gerechnet wird, z. B. Total_X/100*99.
+var reFactor = regexp.MustCompile(`^\+?([A-Za-zÄÖÜäöü_][\wÄÖÜäöü.]*)\s*(?:/\s*100\s*\*\s*(\d+(?:\.\d+)?)|\*\s*(\d+(?:\.\d+)?))$`)
+
 // reInRound findet eine feste Zahl, die innerhalb der 5-Rappen-Rundung dazugezählt wird.
 var reInRound = regexp.MustCompile(`(?i)ROUND\(\(.*%\s*([+-])\s*(\d+(?:\.\d+)?)\s*\)\s*/\s*0\.05`)
 
@@ -369,7 +382,26 @@ func budgetOverrides(f *excelize.File) ([]calc.Zuschlag, float64, string) {
 	}
 	for r := 20; r <= 51; r++ {
 		cell := fmt.Sprintf("G%d", r+1)
-		m := reTrailing.FindStringSubmatch(formula(f, "Budget", cell))
+		fx := formula(f, "Budget", cell)
+		if fm := reFactor.FindStringSubmatch(fx); fm != nil && r+1 != 22 {
+			// Prozent-Abzug auf ein Konto, z. B. =Total_Oberfläche_3/100*99 (1 % Rabatt Lieferant)
+			fa := 1.0
+			if fm[2] != "" {
+				x, _ := strconv.ParseFloat(fm[2], 64)
+				fa = x / 100
+			} else {
+				fa, _ = strconv.ParseFloat(fm[3], 64)
+			}
+			cached, _ := b.f(r, col("G"))
+			if fa > 0 && fa != 1 && cached != 0 {
+				label := strings.TrimSpace(strings.TrimPrefix(b.s(r, col("A")), "./."))
+				bem := strings.TrimSpace(b.s(r, col("D")) + " " + b.s(r, col("E")))
+				v := math.Round((cached-cached/fa)*100) / 100
+				zs = append(zs, calc.Zuschlag{Text: label, CHF: v, Note: strings.TrimSpace(fmt.Sprintf("aus Excel: Formel Budget!%s rechnet das Konto mal %s. %s", cell, strconv.FormatFloat(fa, 'f', -1, 64), bem))})
+			}
+			continue
+		}
+		m := reTrailing.FindStringSubmatch(fx)
 		if m == nil || strings.Contains(strings.ToUpper(m[1]), "ROUND") {
 			continue
 		}
