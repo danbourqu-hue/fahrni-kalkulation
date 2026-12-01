@@ -340,6 +340,9 @@ var reTrailing = regexp.MustCompile(`^=?(.*[A-Za-z0-9_)\]])\s*([+-])\s*(\d+(?:\.
 
 // budgetOverrides findet im Blatt «Budget» Zahlen, die in Formeln dazugerechnet oder abgezogen werden
 // (z. B. =Total_Material_4+28300 oder =G20-G21-300).
+// reInRound findet eine feste Zahl, die innerhalb der 5-Rappen-Rundung dazugezählt wird.
+var reInRound = regexp.MustCompile(`(?i)ROUND\(\(.*%\s*([+-])\s*(\d+(?:\.\d+)?)\s*\)\s*/\s*0\.05`)
+
 func budgetOverrides(f *excelize.File) ([]calc.Zuschlag, float64, string) {
 	b, err := readSheet(f, "Budget")
 	if err != nil {
@@ -348,6 +351,22 @@ func budgetOverrides(f *excelize.File) ([]calc.Zuschlag, float64, string) {
 	var zs []calc.Zuschlag
 	var abzug float64
 	var note string
+	// Abzüge mit fester Zahl in der gerundeten Formel, z. B. Bauabzüge =ROUND((G20*B21%+300)/0.05,0)*0.05
+	for _, cell := range []string{"G17", "G19", "G21"} {
+		m := reInRound.FindStringSubmatch(formula(f, "Budget", cell))
+		if m == nil {
+			continue
+		}
+		v, _ := strconv.ParseFloat(m[2], 64)
+		if m[1] == "-" {
+			v = -v
+		}
+		abzug += v
+		if note != "" {
+			note += "; "
+		}
+		note += "aus Excel: in Formel Budget!" + cell + " fest abgezogen"
+	}
 	for r := 20; r <= 51; r++ {
 		cell := fmt.Sprintf("G%d", r+1)
 		m := reTrailing.FindStringSubmatch(formula(f, "Budget", cell))
@@ -360,8 +379,11 @@ func budgetOverrides(f *excelize.File) ([]calc.Zuschlag, float64, string) {
 		}
 		label := strings.TrimSpace(strings.TrimPrefix(b.s(r, col("A")), "./."))
 		if r+1 == 22 { // Netto exkl. MWST
-			abzug = -v
-			note = "aus Excel: in Formel Budget!" + cell + " fest abgezogen"
+			abzug += -v
+			if note != "" {
+				note += "; "
+			}
+			note += "aus Excel: in Formel Budget!" + cell + " fest abgezogen"
 			continue
 		}
 		bem := strings.TrimSpace(b.s(r, col("D")) + " " + b.s(r, col("E")))

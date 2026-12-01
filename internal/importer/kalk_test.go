@@ -23,3 +23,13 @@ func TestBudgetOverrides(t *testing.T) {
 		t.Errorf("Zuschläge: %+v", zs)
 	}
 }
+
+func TestInRoundAbzug(t *testing.T) {
+	m := reInRound.FindStringSubmatch("ROUND((G20*B21%+300)/0.05,0)*0.05")
+	if m == nil || m[1] != "+" || m[2] != "300" {
+		t.Fatalf("nicht erkannt: %v", m)
+	}
+	if reInRound.FindStringSubmatch("ROUND((G20*B21%)/0.05,0)*0.05") != nil {
+		t.Fatal("Standardformel fälschlich erkannt")
+	}
+}
