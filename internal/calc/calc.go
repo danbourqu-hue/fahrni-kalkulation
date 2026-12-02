@@ -35,11 +35,20 @@ type Labor struct {
 	Std     float64   `json:"std"`
 	Stk2    float64   `json:"stk2"`
 	Min     float64   `json:"min"`
+	Fak     *float64  `json:"f,omitempty"`   // Stundenfaktor (Excel Spalte O, z. B. 0.8 für Montage); leer = 1
 	Ovr     *Override `json:"ovr,omitempty"` // Stunden von Hand
 }
 
 // CalcHours sind die Stunden nach Formel, Hours berücksichtigt eine Handeingabe.
-func (l Labor) CalcHours() float64 { return l.Stk*l.Std + l.Stk2*l.Min/60 }
+func (l Labor) CalcHours() float64 { return (l.Stk*l.Std + l.Stk2*l.Min/60) * l.Faktor() }
+
+// Faktor ist der Stundenfaktor der Zeile, 1 wenn keiner gesetzt ist.
+func (l Labor) Faktor() float64 {
+	if l.Fak == nil {
+		return 1
+	}
+	return *l.Fak
+}
 func (l Labor) Hours() float64 {
 	if l.Ovr != nil {
 		return l.Ovr.V
@@ -86,12 +95,16 @@ type Settings struct {
 	Bauabzug      float64            `json:"bauabzug"`
 	Pauschalabzug float64            `json:"pauschalabzug"`
 	PauschalNote  string             `json:"pauschalabzug_note,omitempty"`
-	MWST          float64            `json:"mwst"`
-	Finanz        float64            `json:"finanz"`
-	Zuschlaege    []Zuschlag         `json:"zuschlaege"`
-	Regie         *Regie             `json:"regie,omitempty"`
-	Detailbudgets []Detailbudget     `json:"detailbudgets,omitempty"`
-	Offerte       *OfferText         `json:"offerte,omitempty"`
+	// AbzugRabatt ist ein fester Abzug direkt nach dem Rabatt, vor Skonto und Bauabzügen
+	// (im Excel z. B. Budget!G18 =G16-G17+E18 mit E18 = -50'000).
+	AbzugRabatt     float64        `json:"abzug_rabatt,omitempty"`
+	AbzugRabattNote string         `json:"abzug_rabatt_note,omitempty"`
+	MWST            float64        `json:"mwst"`
+	Finanz          float64        `json:"finanz"`
+	Zuschlaege      []Zuschlag     `json:"zuschlaege"`
+	Regie           *Regie         `json:"regie,omitempty"`
+	Detailbudgets   []Detailbudget `json:"detailbudgets,omitempty"`
+	Offerte         *OfferText     `json:"offerte,omitempty"`
 }
 
 // OfferText sind Briefangaben und Textbausteine der Offerte, aufgebaut wie der Fahrni-Brief:
@@ -355,6 +368,7 @@ type Totals struct {
 	Skonto         float64            `json:"skonto"`
 	Bauabzug       float64            `json:"bauabzug"`
 	Pauschalabzug  float64            `json:"pauschalabzug"`
+	AbzugRabatt    float64            `json:"abzug_rabatt"`
 	Netto          float64            `json:"netto"`
 	MWST           float64            `json:"mwst"`
 	Inkl           float64            `json:"inkl"`
@@ -395,7 +409,8 @@ func Sum(ps []Position, s Settings) Totals {
 		}
 	}
 	t.Rabatt = round5(t.Brutto * s.Rabatt / 100)
-	z1 := t.Brutto - t.Rabatt
+	t.AbzugRabatt = s.AbzugRabatt
+	z1 := t.Brutto - t.Rabatt - s.AbzugRabatt
 	t.Skonto = round5(z1 * s.Skonto / 100)
 	z2 := z1 - t.Skonto
 	t.Bauabzug = round5(z2 * s.Bauabzug / 100)

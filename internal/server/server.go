@@ -480,7 +480,7 @@ func (s *Server) detailTotals(w http.ResponseWriter, p store.Project, q string) 
 		}
 	}
 	set := p.Settings
-	set.Zuschlaege, set.Pauschalabzug = nil, 0
+	set.Zuschlaege, set.Pauschalabzug, set.AbzugRabatt = nil, 0, 0
 	return writeJSON(w, projectSummary{Project: p, Positionen: len(cps), Typen: len(typen), Total: calc.Sum(cps, set)})
 }
 
@@ -656,6 +656,7 @@ func (s *Server) importKalk(w http.ResponseWriter, r *http.Request, u store.User
 	if res.Settings.Pauschalabzug != 0 {
 		p.Settings.Pauschalabzug, p.Settings.PauschalNote = res.Settings.Pauschalabzug, res.Settings.PauschalNote
 	}
+	p.Settings.AbzugRabatt, p.Settings.AbzugRabattNote = res.Settings.AbzugRabatt, res.Settings.AbzugRabattNote
 	if _, err := s.st.UpdateProject(p, u); err != nil {
 		return err
 	}
@@ -672,7 +673,7 @@ func (s *Server) importKalk(w http.ResponseWriter, r *http.Request, u store.User
 	for _, x := range res.Positions {
 		manuell += x.Calc().Manual()
 	}
-	return writeJSON(w, map[string]int{"aktualisiert": len(upd), "neu": len(add), "manuell": manuell + len(res.Settings.Zuschlaege) + map[bool]int{true: 1}[res.Settings.Pauschalabzug != 0]})
+	return writeJSON(w, map[string]int{"aktualisiert": len(upd), "neu": len(add), "manuell": manuell + len(res.Settings.Zuschlaege) + map[bool]int{true: 1}[res.Settings.Pauschalabzug != 0] + map[bool]int{true: 1}[res.Settings.AbzugRabatt != 0]})
 }
 
 func (s *Server) importChecks(w http.ResponseWriter, r *http.Request, u store.User) error {

@@ -36,6 +36,7 @@ type offerSum struct {
 	Bauabzug      float64 `json:"bauabzug"`
 	BauabzugPct   float64 `json:"bauabzug_pct"`
 	Pauschalabzug float64 `json:"pauschalabzug"`
+	AbzugRabatt   float64 `json:"abzug_rabatt"`
 	Netto         float64 `json:"netto"`
 	MWST          float64 `json:"mwst"`
 	MWSTPct       float64 `json:"mwst_pct"`
@@ -80,7 +81,7 @@ func (s *Server) buildOffer(p store.Project, u store.User, nr int) (offerData, e
 	t := calc.Sum(cps, p.Settings)
 	st := p.Settings
 	d.Summe = offerSum{Brutto: t.Brutto, Rabatt: t.Rabatt, RabattPct: st.Rabatt, Skonto: t.Skonto, SkontoPct: st.Skonto,
-		Bauabzug: t.Bauabzug, BauabzugPct: st.Bauabzug, Pauschalabzug: t.Pauschalabzug, Netto: t.Netto, MWST: t.MWST, MWSTPct: st.MWST, Inkl: t.Inkl}
+		Bauabzug: t.Bauabzug, BauabzugPct: st.Bauabzug, Pauschalabzug: t.Pauschalabzug, AbzugRabatt: t.AbzugRabatt, Netto: t.Netto, MWST: t.MWST, MWSTPct: st.MWST, Inkl: t.Inkl}
 	return d, nil
 }
 

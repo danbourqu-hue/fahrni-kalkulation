@@ -53,6 +53,11 @@ func ParseKalkulation(r io.Reader) (KalkResult, error) {
 	}
 	res := KalkResult{Settings: readSettings(f)}
 	res.Settings.Zuschlaege, res.Settings.Pauschalabzug, res.Settings.PauschalNote = budgetOverrides(f)
+	res.Settings.AbzugRabatt, res.Settings.AbzugRabattNote = cellRefAbzug(f, []string{"G18", "G20"})
+	if v, n := cellRefAbzug(f, []string{"G22"}); v != 0 {
+		res.Settings.Pauschalabzug += v
+		res.Settings.PauschalNote = strings.TrimPrefix(res.Settings.PauschalNote+"; "+n, "; ")
+	}
 	ref := readExcelRef(f)
 	if ref == nil {
 		ref = &ExcelRef{Werte: map[string]float64{}, Prozent: map[string]float64{}, Konten: []ExcelKonto{}, Stunden: []ExcelStunden{}, Hinweise: []Hinweis{}}
@@ -113,6 +118,22 @@ func ParseKalkulation(r io.Reader) (KalkResult, error) {
 		return res, errors.New("keine Positionen im Blatt «Devi» gefunden")
 	}
 	ref.Positionen = len(res.Positions)
+	fak := map[string]map[float64]int{}
+	for _, p := range res.Positions {
+		for _, l := range p.Labor {
+			if l.Fak != nil {
+				if fak[l.Bereich] == nil {
+					fak[l.Bereich] = map[float64]int{}
+				}
+				fak[l.Bereich][*l.Fak]++
+			}
+		}
+	}
+	for _, k := range []string{"blech", "fab", "mon", "glas"} {
+		for v, n := range fak[k] {
+			hint(Hinweis{Art: "info", Thema: "Stundenfaktor", Text: fmt.Sprintf("Arbeit %s: %d Zeile(n) mit Stundenfaktor %s aus dem Excel (Ansätze, Spalte O im Kalkulationsblatt). Die App rechnet die Stunden mit diesem Faktor.", laborName[k], n, strconv.FormatFloat(v, 'f', -1, 64))})
+		}
+	}
 	if len(null0) > 0 {
 		hint(Hinweis{Art: "info", Thema: "Position", Text: fmt.Sprintf("%d Position(en) mit Stück 0 haben einen Preis, zählen aber nicht ins Brutto (Optionen, Eventualpositionen): %s.", len(null0), list(null0))})
 	}
@@ -127,7 +148,7 @@ func ParseKalkulation(r io.Reader) (KalkResult, error) {
 		if h.Zelle == "" || h.Thema != "Budget" {
 			continue
 		}
-		taken := strings.Contains(res.Settings.PauschalNote, h.Zelle)
+		taken := strings.Contains(res.Settings.PauschalNote, h.Zelle) || strings.Contains(res.Settings.AbzugRabattNote, h.Zelle)
 		for _, z := range res.Settings.Zuschlaege {
 			taken = taken || strings.Contains(z.Note, h.Zelle)
 		}
@@ -138,6 +159,9 @@ func ParseKalkulation(r io.Reader) (KalkResult, error) {
 	}
 	for _, z := range res.Settings.Zuschlaege {
 		hint(Hinweis{Art: "info", Thema: "Zuschlag", CHF: z.CHF, Text: fmt.Sprintf("Als Zuschlag übernommen: %s %s. %s", z.Text, fmtCHF(z.CHF), z.Note)})
+	}
+	if res.Settings.AbzugRabatt != 0 {
+		hint(Hinweis{Art: "info", Thema: "Zuschlag", CHF: -res.Settings.AbzugRabatt, Text: fmt.Sprintf("Als Abzug nach Rabatt übernommen (vor Skonto und Bauabzügen): %s (%s).", fmtCHF(res.Settings.AbzugRabatt), res.Settings.AbzugRabattNote)})
 	}
 	if res.Settings.Pauschalabzug != 0 {
 		hint(Hinweis{Art: "info", Thema: "Zuschlag", CHF: -res.Settings.Pauschalabzug, Text: fmt.Sprintf("Als Pauschalabzug übernommen: %s (%s).", fmtCHF(res.Settings.Pauschalabzug), res.Settings.PauschalNote)})
@@ -212,6 +236,9 @@ func readBlock(g grid, base int) ([]calc.Line, []calc.Labor) {
 	for r := 73; r <= 82; r++ {
 		R := row(r)
 		l := calc.Labor{Bereich: laborRows[r], Text: g.s(R, col("I")), Stk: g.n(R, col("K")), Std: g.n(R, col("L")), Stk2: g.n(R, col("M")), Min: g.n(R, col("N"))}
+		if fa, ok := g.f(R, col("O")); ok && fa != 1 {
+			l.Fak = &fa
+		}
 		if l.Hours() == 0 {
 			continue
 		}
@@ -341,7 +368,20 @@ func markDeviOverrides(f *excelize.File, devi grid, r int, p *store.Position) {
 			}
 		}
 	}
+	// EP-Formel mit fester Korrektur, z. B. Devi!M50 =AU50-1
+	if p.Ovr[calc.OvrEP] == nil {
+		cell := fmt.Sprintf("M%d", row)
+		if m := reEPKorr.FindStringSubmatch(formula(f, "Devi", cell)); m != nil {
+			if v, ok := devi.f(r, colIdx("M")); ok {
+				o := ovrNote("Devi!"+cell, fmt.Sprintf("EP-Formel mit fester Korrektur (=%s%s%s)", m[1], m[2], m[3]))
+				o.V = v
+				p.Ovr[calc.OvrEP] = o
+			}
+		}
+	}
 }
+
+var reEPKorr = regexp.MustCompile(`^=?\s*(AU\d+)\s*([+-])\s*(\d+(?:\.\d+)?)\s*$`)
 
 func colIdx(c string) int { return col(c) }
 
@@ -492,3 +532,50 @@ func list(ps []string) string {
 	}
 	return strings.Join(ps, ", ")
 }
+
+// reCellRef findet einen Zellbezug am Ende einer Formel, z. B. =G20-G21+E21.
+var reCellRef = regexp.MustCompile(`([+-])\s*\$?([A-Z]{1,2})\$?(\d+)\s*$`)
+
+// cellRefAbzug liest Beträge, die in den Zwischentotal-Formeln des Budgets über einen Zellbezug
+// dazugezählt werden (=G16-G17+E18). Ein negativer Betrag dort ist ein Abzug.
+func cellRefAbzug(f *excelize.File, cells []string) (float64, string) {
+	b, err := readSheet(f, "Budget")
+	if err != nil {
+		return 0, ""
+	}
+	var abzug float64
+	var notes []string
+	for _, cell := range cells {
+		fx := formula(f, "Budget", cell)
+		m := reCellRef.FindStringSubmatch(fx)
+		if m == nil {
+			continue
+		}
+		ref := m[2] + m[3]
+		std := strings.ToUpper(strings.ReplaceAll(budgetStd[cell], " ", ""))
+		if strings.HasSuffix(std, m[1]+ref) { // Teil der Vorlage, z. B. -G17
+			continue
+		}
+		c, r, _ := excelize.CellNameToCoordinates(ref)
+		v := b.n(r-1, c-1)
+		if m[1] == "-" {
+			v = -v
+		}
+		if v == 0 {
+			continue
+		}
+		abzug -= v
+		label := b.s(r-2, c-1) // Beschriftung steht im Excel meist in der Zelle darüber
+		if _, isNum := b.f(r-2, c-1); isNum {
+			label = ""
+		}
+		n := fmt.Sprintf("aus Excel: Formel Budget!%s zählt %s (%s) dazu", cell, ref, fmtCHF(v))
+		if label != "" {
+			n += ", " + strings.TrimSpace(label)
+		}
+		notes = append(notes, n)
+	}
+	return math.Round(abzug*100) / 100, strings.Join(notes, "; ")
+}
+
+var laborName = map[string]string{"blech": "Presswerk / Blech", "fab": "Fabrikation", "mon": "Montage", "glas": "Glaseinsatz"}

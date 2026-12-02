@@ -286,8 +286,8 @@ function pruefRows(x, T) {
     if (!ok(c.ep, p.ep_ref)) epDiff.push({ p, c, d: c.ep - p.ep_ref, gp: (c.ep - p.ep_ref) * q }); });
   const epSum = epDiff.reduce((a, e) => a + e.gp, 0), ohneSum = ohneRef.reduce((a, e) => a + e.c.gp, 0);
   const brNote = [epDiff.length && `${epDiff.length} Position(en) mit anderem EP, Wirkung ${chf(epSum, 2)}`, ohneRef.length && `${ohneRef.length} Position(en) nicht aus dem Excel, ${chf(ohneSum, 2)}`].filter(Boolean).join("; ");
-  const sum = [row("Brutto", W.brutto, T.brutto, brNote), row(`Rabatt ${x.prozent?.rabatt ?? ""} %`, W.rabatt, T.rabatt), row(`Skonto ${x.prozent?.skonto ?? ""} %`, W.skonto, T.skonto),
-    row(`Bauabzüge ${x.prozent?.bauabzug ?? ""} %`, W.bauabzug, (T.bauabzug || 0) + (T.pauschalabzug || 0), T.pauschalabzug ? `inkl. Pauschalabzug ${chf(T.pauschalabzug, 2)}` : ""),
+  const sum = [row("Brutto", W.brutto, T.brutto, brNote), row(`Rabatt ${x.prozent?.rabatt ?? ""} %`, W.rabatt, T.rabatt), ...(W.zt1 != null || T.abzug_rabatt ? [row("Abzug nach Rabatt", W.zt1 != null ? W.brutto - W.rabatt - W.zt1 : 0, T.abzug_rabatt, "fester Betrag vor Skonto und Bauabzügen, in der App unter Abschluss")].filter(r => r.ex || r.app) : []), row(`Skonto ${x.prozent?.skonto ?? ""} %`, W.skonto, T.skonto),
+    row(`Bauabzüge ${x.prozent?.bauabzug ?? ""} %${T.pauschalabzug ? " und Abzug pauschal" : ""}`, W.zt2 != null ? W.zt2 - W.netto : W.bauabzug, (T.bauabzug || 0) + (T.pauschalabzug || 0), T.pauschalabzug ? `inkl. Abzug pauschal ${chf(T.pauschalabzug, 2)}` : ""),
     row("Netto exkl. MWST", W.netto, T.netto), row(`MWST ${x.prozent?.mwst ?? ""} %`, W.mwst, T.mwst), row("Netto inkl. MWST", W.inkl, T.inkl)];
   const pct = [["rabatt", "Rabatt"], ["skonto", "Skonto"], ["bauabzug", "Bauabzüge"], ["mwst", "MWST"]].filter(([k]) => x.prozent && x.prozent[k] != null && !ok(x.prozent[k], s[k], 0.0001))
     .map(([k, n]) => `${n}: im Excel ${x.prozent[k]} %, in der App ${s[k]} % (unter «Ansätze» geändert)`);
@@ -397,11 +397,12 @@ function vErfassung(posId) {
      }</tbody><tfoot><tr><td colspan="5">Material total</td><td class="n" id="tmat"></td><td></td></tr></tfoot></table></div>
      <p class="hint">Menge «=m2» übernimmt die Fläche B × H, «=U» den Umfang 2 × (B + H) und rechnet bei geänderten Massen mit. Gruppen entsprechen den Budget-Konten.<br>Wer im Feld «Total» eine Zahl eintippt, ersetzt die Rechnung. Das Feld wird <span class="ovr">gelb</span>, der berechnete Wert bleibt im Tooltip sichtbar, ↺ setzt zurück.</p></section>
     <section class="card"><div class="sec-h"><h3>Arbeit</h3>${ro ? "" : `<button class="btn small" id="addA">+ Zeile</button>`}</div>
-     <div class="tbl-wrap"><table><thead><tr><th>Bereich</th><th>Tätigkeit</th><th class="n">Stk.</th><th class="n">Std./Stk.</th><th class="n">Stk.</th><th class="n">Min./Stk.</th><th class="n">Stunden</th><th></th></tr></thead><tbody>${
+     <div class="tbl-wrap"><table><thead><tr><th>Bereich</th><th>Tätigkeit</th><th class="n">Stk.</th><th class="n">Std./Stk.</th><th class="n">Stk.</th><th class="n">Min./Stk.</th><th class="n" title="Stundenfaktor, z. B. 0.8 aus den Excel-Ansätzen">Faktor</th><th class="n">Stunden</th><th></th></tr></thead><tbody>${
       p.labor.map((x, i) => `<tr><td><select data-a="${i}" data-f="k" aria-label="Bereich" style="width:auto" ${dis}>${lOpts(x.k)}</select></td><td><input data-a="${i}" data-f="t" value="${esc(x.t)}" aria-label="Tätigkeit" ${dis}></td>
        <td><input class="n" data-a="${i}" data-f="stk" type="number" step="any" value="${x.stk}" aria-label="Stück für Stunden" ${dis}></td><td><input class="n" data-a="${i}" data-f="std" type="number" step="any" value="${x.std}" aria-label="Stunden pro Stück" ${dis}></td>
        <td><input class="n" data-a="${i}" data-f="stk2" type="number" step="any" value="${x.stk2}" aria-label="Stück für Minuten" ${dis}></td><td><input class="n" data-a="${i}" data-f="min" type="number" step="any" value="${x.min}" aria-label="Minuten pro Stück" ${dis}></td>
-       <td class="n">${ovrCell("a", i, ro)}</td><td>${ro ? "" : `<button class="btn ghost small" data-da="${i}" aria-label="Zeile löschen">✕</button>`}</td></tr>`).join("") || `<tr><td colspan="8" class="muted">Noch keine Arbeit erfasst.</td></tr>`
+       <td><input class="n${x.f != null && +x.f !== 1 ? " warnf" : ""}" data-a="${i}" data-f="f" type="number" step="any" value="${x.f ?? 1}" aria-label="Stundenfaktor" style="min-width:54px" ${dis}></td>
+       <td class="n">${ovrCell("a", i, ro)}</td><td>${ro ? "" : `<button class="btn ghost small" data-da="${i}" aria-label="Zeile löschen">✕</button>`}</td></tr>`).join("") || `<tr><td colspan="9" class="muted">Noch keine Arbeit erfasst.</td></tr>`
      }</tbody></table></div></section>
     ${ro ? "" : `<div class="row"><button class="btn" id="delP" style="color:var(--bad)">Position löschen</button></div>`}
    </div>
@@ -419,7 +420,7 @@ function vErfassung(posId) {
     else if (f === "m") { const q = qty(el.value); l.fx = q.fx; l.m = q.m; }
     else l[f] = +el.value;
     changed(); });
-  V.querySelectorAll("[data-a]").forEach(el => el.oninput = el.onchange = () => { const x = p.labor[+el.dataset.a], f = el.dataset.f; x[f] = (f === "k" || f === "t") ? el.value : +el.value; changed(); });
+  V.querySelectorAll("[data-a]").forEach(el => el.oninput = el.onchange = () => { const x = p.labor[+el.dataset.a], f = el.dataset.f; x[f] = (f === "k" || f === "t") ? el.value : +el.value; if (f === "f" && x.f === 1) delete x.f; changed(); });
   // Handeingabe direkt im Feld Total bzw. Stunden
   V.querySelectorAll("[data-ov]").forEach(el => el.oninput = () => { const [kind, i] = el.dataset.ov.split(":"), o = kind === "l" ? p.lines[+i] : p.labor[+i];
     const v = el.value.trim().replace(/'/g, "").replace(",", ".");
@@ -551,8 +552,9 @@ async function vAbschluss(dbi) {
    ${D ? "" : `<section class="card"><div class="sec-h"><h3>Manuelle Zuschläge (Budget)</h3>${ro ? "" : `<button class="btn small" id="addZ">+ Zuschlag</button>`}</div>
     <div class="tbl-wrap"><table><thead><tr><th>Bezeichnung</th><th class="n">CHF</th><th>Begründung</th><th>Wer / wann</th><th></th></tr></thead><tbody>${(s.zuschlaege || []).map((z, i) => `<tr><td><input data-z="${i}" data-f="t" value="${esc(z.t)}" aria-label="Bezeichnung" ${ro}></td><td><input class="n ovr" data-z="${i}" data-f="v" type="number" step="any" value="${z.v}" aria-label="Betrag" ${ro}></td><td><input data-z="${i}" data-f="note" value="${esc(z.note || "")}" aria-label="Begründung" placeholder="Wofür?" ${ro}></td><td class="muted" style="font-size:.8rem;white-space:nowrap">${esc(z.by || "")}${z.at ? "<br>" + when(z.at) : ""}</td><td>${ro ? "" : `<button class="btn ghost small" data-dz="${i}" aria-label="Zuschlag löschen">✕</button>`}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">Keine. Hier kommen Kosten hin, die keiner Position gehören, z. B. Werkzeugkosten.</td></tr>`}</tbody></table></div></section>`}</div>
    <aside class="aside"><section class="card"><h3 style="margin-bottom:10px">Offertsumme</h3>
-    <div class="fields" style="margin-bottom:12px">${f("rabatt", "Rabatt %")}${f("skonto", "Skonto %")}${f("bauabzug", "Bauabzüge %", 0.0001)}${D ? "" : f("pauschalabzug", "Abzug CHF", 1, s.pauschalabzug ? "ovr" : "")}${f("mwst", "MWST %")}</div>
+    <div class="fields" style="margin-bottom:12px">${f("rabatt", "Rabatt %")}${D ? "" : f("abzug_rabatt", "Abzug nach Rabatt CHF", 1, s.abzug_rabatt ? "ovr" : "")}${f("skonto", "Skonto %")}${f("bauabzug", "Bauabzüge %", 0.0001)}${D ? "" : f("pauschalabzug", "Abzug CHF", 1, s.pauschalabzug ? "ovr" : "")}${f("mwst", "MWST %")}</div>
     <div class="wf"><div class="l"><span>Brutto</span><span>${chf(T.brutto, 2)}</span></div><div class="l ind"><span>− Rabatt ${s.rabatt}%</span><span>${chf(T.rabatt, 2)}</span></div>
+     ${!D && T.abzug_rabatt ? `<div class="l ind ovr" ${s.abzug_rabatt_note ? `title="${esc(s.abzug_rabatt_note)}"` : ""}><span>− Abzug nach Rabatt${s.abzug_rabatt_note ? ` <span class="calcd">· ${esc(s.abzug_rabatt_note)}</span>` : ""}</span><span>${chf(T.abzug_rabatt, 2)}</span></div>` : ""}
      <div class="l ind"><span>− Skonto ${s.skonto}%</span><span>${chf(T.skonto, 2)}</span></div><div class="l ind"><span>− Bauabzüge ${n3(s.bauabzug)}%</span><span>${chf(T.bauabzug, 2)}</span></div>
      ${D ? "" : `<div class="l ind${T.pauschalabzug ? " ovr" : ""}" ${s.pauschalabzug_note ? `title="${esc(s.pauschalabzug_note)}"` : ""}><span>− Abzug pauschal${s.pauschalabzug_note ? ` <span class="calcd">· ${esc(s.pauschalabzug_note)}</span>` : ""}</span><span>${chf(T.pauschalabzug, 2)}</span></div>`}<div class="l sub"><span>Netto exkl. MWST</span><span>${chf(T.netto, 2)}</span></div>
      <div class="l ind"><span>+ MWST ${s.mwst}%</span><span>${chf(T.mwst, 2)}</span></div><div class="ep"><span class="muted">Netto inkl. MWST</span><b style="font-size:1.6rem">${chf(T.inkl, 2)}</b></div></div></section></aside></div>${D ? "" : manList(T)}`;
@@ -560,7 +562,7 @@ async function vAbschluss(dbi) {
   $("#prt").onclick = () => printBudget(D, T);
   if (D && $("#dbDel")) $("#dbDel").onclick = () => confirmDlg(`Detailbudget «${D.name}» löschen? Die Positionen bleiben unverändert.`, "Löschen", async () => { DBs.splice(+dbi, 1); await saveProject(); location.hash = `#/p/${PROJ.id}/abschluss`; });
   if (ro) return;
-  ["rabatt", "skonto", "bauabzug", "pauschalabzug", "mwst"].forEach(k => $("#s-" + k).onchange = e => { s[k] = +e.target.value; if (k === "pauschalabzug" && !s[k]) delete s.pauschalabzug_note; saveProject().then(vAbschluss); });
+  ["rabatt", "abzug_rabatt", "skonto", "bauabzug", "pauschalabzug", "mwst"].forEach(k => $("#s-" + k) && ($("#s-" + k).onchange = e => { s[k] = +e.target.value; if (k === "pauschalabzug" && !s[k]) delete s.pauschalabzug_note; if (k === "abzug_rabatt" && !s[k]) delete s.abzug_rabatt_note; saveProject().then(vAbschluss); }));
   V.querySelectorAll("[data-z]").forEach(el => el.onchange = () => { const z = s.zuschlaege[+el.dataset.z]; z[el.dataset.f] = el.dataset.f === "v" ? +el.value : el.value; delete z.by; delete z.at; saveProject().then(vAbschluss); });
   V.querySelectorAll("[data-dz]").forEach(b => b.onclick = () => { s.zuschlaege.splice(+b.dataset.dz, 1); saveProject().then(vAbschluss); });
   $("#addZ").onclick = () => { s.zuschlaege = s.zuschlaege || []; s.zuschlaege.push({ t: "Neuer Zuschlag", v: 0 }); saveProject().then(vAbschluss); };
@@ -579,13 +581,14 @@ function manList(T) {
   });
   const s = S(), zs = s.zuschlaege || [], zsum = zs.reduce((a, z) => a + (+z.v || 0), 0);
   const fmt = (v, d) => d === 3 ? n3(v) + " h" : chf(v, 2);
-  const n = rows.length + zs.length + (s.pauschalabzug ? 1 : 0);
+  const n = rows.length + zs.length + (s.pauschalabzug ? 1 : 0) + (s.abzug_rabatt ? 1 : 0);
   if (!n) return `<section class="card"><div class="sec-h"><h3>Von Hand eingegebene Zahlen</h3><span class="pill good">keine</span></div><p class="hint" style="margin:0">Alle Zahlen sind berechnet.</p></section>`;
   return `<section class="card"><div class="sec-h"><h3>Von Hand eingegebene Zahlen</h3><span class="pill ovr">✎ ${n}</span></div>
    <p class="hint" style="margin:0 0 10px">Diese Zahlen sind eingetippt statt berechnet und überall <span class="ovr">gelb</span> markiert. Wirkung = Unterschied zum berechneten Wert im Brutto (Positionen) bzw. in den Kosten (Zuschläge) und im Netto (Abzug).</p>
    <div class="tbl-wrap"><table><thead><tr><th>Pos.</th><th>Was</th><th class="n">Berechnet</th><th class="n">Von Hand</th><th class="n">Wirkung CHF</th><th>Wer / wann</th><th>Begründung</th></tr></thead><tbody>
     ${rows.map(r => `<tr class="click" data-goto="${r.p.id}"><td class="mono">${esc(r.p.pos)}</td><td>${esc(r.was)}</td><td class="n muted">${fmt(r.calcd, r.dec)}</td><td class="n"><span class="ovr">${fmt(r.o.v, r.dec)}</span></td><td class="n">${chf(r.w)}</td><td class="muted" style="font-size:.8rem;white-space:nowrap">${esc(r.o.by || "")}${r.o.at ? "<br>" + when(r.o.at) : ""}</td><td style="font-size:.85rem">${esc(r.o.note || "")}</td></tr>`).join("")}
     ${zs.map(z => `<tr><td class="muted">Budget</td><td>Zuschlag «${esc(z.t)}»</td><td class="n muted">0.00</td><td class="n"><span class="ovr">${chf(z.v, 2)}</span></td><td class="n">${chf(z.v)}</td><td class="muted" style="font-size:.8rem;white-space:nowrap">${esc(z.by || "")}${z.at ? "<br>" + when(z.at) : ""}</td><td style="font-size:.85rem">${esc(z.note || "")}</td></tr>`).join("")}
+    ${s.abzug_rabatt ? `<tr><td class="muted">Budget</td><td>Abzug nach Rabatt</td><td class="n muted">0.00</td><td class="n"><span class="ovr">${chf(s.abzug_rabatt, 2)}</span></td><td class="n">${chf(-s.abzug_rabatt)}</td><td></td><td style="font-size:.85rem">${esc(s.abzug_rabatt_note || "")}</td></tr>` : ""}
     ${s.pauschalabzug ? `<tr><td class="muted">Budget</td><td>Abzug pauschal</td><td class="n muted">0.00</td><td class="n"><span class="ovr">${chf(s.pauschalabzug, 2)}</span></td><td class="n">${chf(-s.pauschalabzug)}</td><td></td><td style="font-size:.85rem">${esc(s.pauschalabzug_note || "")}</td></tr>` : ""}</tbody>
     <tfoot><tr><td colspan="4">Wirkung Positionen aufs Brutto</td><td class="n">${chf(T.manuell_wirkung ?? rows.reduce((a, r) => a + r.w, 0))}</td><td colspan="2"></td></tr>${zs.length ? `<tr><td colspan="4">Zuschläge in den Kosten</td><td class="n">${chf(zsum)}</td><td colspan="2"></td></tr>` : ""}</tfoot></table></div></section>`;
 }
@@ -690,6 +693,7 @@ async function printBudget(D, T) {
    <h2>Offertsumme</h2><table class="pr-t pr-sum"><tbody>
     <tr><td>Brutto exkl. MWST</td><td class="n">${chf(T.brutto, 2)}</td></tr>
     <tr class="ind"><td>− Rabatt ${s.rabatt} %</td><td class="n">${chf(T.rabatt, 2)}</td></tr>
+    ${!D && T.abzug_rabatt ? `<tr class="ind ovr"><td>− Abzug nach Rabatt${s.abzug_rabatt_note ? " · " + esc(s.abzug_rabatt_note) : ""}</td><td class="n">${chf(T.abzug_rabatt, 2)}</td></tr>` : ""}
     <tr class="ind"><td>− Skonto ${s.skonto} %</td><td class="n">${chf(T.skonto, 2)}</td></tr>
     <tr class="ind"><td>− Bauabzüge ${n3(s.bauabzug)} %</td><td class="n">${chf(T.bauabzug, 2)}</td></tr>
     ${D ? "" : `<tr class="ind${T.pauschalabzug ? " ovr" : ""}"><td>− Abzug pauschal${s.pauschalabzug_note ? " · " + esc(s.pauschalabzug_note) : ""}</td><td class="n">${chf(T.pauschalabzug, 2)}</td></tr>`}
@@ -1212,7 +1216,7 @@ function renderOffer(d, draft) {
   const rows = [[`Brutto${m.brutto < 0 ? " (Minderpreis)" : ""}`, "", Math.abs(m.brutto)]];
   let z = m.brutto, k = 0;
   const step = (label, pct, v) => { if (!v) return; rows.push([label, pct, Math.abs(v), "ab"]); z -= v; rows.push([`Zwischentotal ${++k}`, "", Math.abs(z), "zt"]); };
-  step("Rabatt", m.rabatt_pct, m.rabatt); step("Skonto", m.skonto_pct, m.skonto); step("Bauabzüge", m.bauabzug_pct, m.bauabzug); step("Abzug pauschal", "", m.pauschalabzug);
+  step("Rabatt", m.rabatt_pct, m.rabatt); step("Abzug pauschal", "", m.abzug_rabatt); step("Skonto", m.skonto_pct, m.skonto); step("Bauabzüge", m.bauabzug_pct, m.bauabzug); step("Abzug pauschal", "", m.pauschalabzug);
   if (rows.length > 1) rows.pop(); // letztes Zwischentotal ist das Netto
   rows.push(["Netto exkl. MWST", "", Math.abs(m.netto), "zt"], ["MWST", m.mwst_pct, Math.abs(m.mwst), "ab"], ["Netto inkl. MWST", "", Math.abs(m.inkl), "tot"]);
   const pct = v => v === "" || v == null ? "" : (+v).toLocaleString("de-CH", { maximumFractionDigits: 4, minimumFractionDigits: v % 1 ? 1 : 0 }) + "%";
@@ -1248,7 +1252,7 @@ function vAnsaetze() {
   $("#tplSave").onclick = () => confirmDlg("Ansätze, Regieansätze und Konditionen dieses Projekts als Vorlage für alle neuen Projekte speichern? Bestehende Projekte bleiben, wie sie sind.", "Als Vorlage speichern", async () => {
     try { await api("PUT", "/api/vorlage", s); toast("Projektvorlage gespeichert. Neue Projekte starten mit diesen Werten."); } catch (e) { fail(e); } });
   $("#tplLoad").onclick = () => confirmDlg("Ansätze, Regieansätze und Konditionen aus der Projektvorlage in dieses Projekt übernehmen? Die Preise werden neu gerechnet.", "Vorlage laden", async () => {
-    try { const t = await api("GET", "/api/vorlage"); const keep = { zuschlaege: s.zuschlaege, pauschalabzug: s.pauschalabzug, pauschalabzug_note: s.pauschalabzug_note };
+    try { const t = await api("GET", "/api/vorlage"); const keep = { zuschlaege: s.zuschlaege, pauschalabzug: s.pauschalabzug, pauschalabzug_note: s.pauschalabzug_note, abzug_rabatt: s.abzug_rabatt, abzug_rabatt_note: s.abzug_rabatt_note };
       PROJ.settings = { ...t, ...keep }; await saveProject(); vAnsaetze(); } catch (e) { fail(e); } });
 }
 // Projektvorlage: Startwerte für neue Projekte, ohne Projekt bearbeitbar.

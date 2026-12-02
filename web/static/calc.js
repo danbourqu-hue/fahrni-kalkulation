@@ -9,7 +9,7 @@ const Calc = (() => {
   }
   const lineCalc = (l, p) => qty(l, p) * (+l.ep || 0) * (+l.f || 0);
   const lineTotal = (l, p) => has(l.ovr) ? +l.ovr.v : lineCalc(l, p);
-  const hoursCalc = x => (+x.stk || 0) * (+x.std || 0) + (+x.stk2 || 0) * (+x.min || 0) / 60;
+  const hoursCalc = x => ((+x.stk || 0) * (+x.std || 0) + (+x.stk2 || 0) * (+x.min || 0) / 60) * (x.f == null || x.f === "" ? 1 : +x.f);
   const hours = x => has(x.ovr) ? +x.ovr.v : hoursCalc(x);
   function manual(p) {
     return Object.values(p.ovr || {}).filter(has).length + p.lines.filter(l => has(l.ovr)).length + p.labor.filter(x => has(x.ovr)).length;

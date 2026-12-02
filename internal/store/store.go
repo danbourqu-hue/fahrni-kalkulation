@@ -843,6 +843,7 @@ func (s *Store) SetTemplate(t calc.Settings, by User) (calc.Settings, error) {
 		return t, errors.New("Vorlage unvollständig")
 	}
 	t.Zuschlaege, t.Pauschalabzug, t.PauschalNote, t.Detailbudgets = nil, 0, "", nil
+	t.AbzugRabatt, t.AbzugRabattNote = 0, ""
 	if t.Offerte != nil { // Empfänger, Objekt, Betreff und Anrede gehören zum einzelnen Projekt
 		o := *t.Offerte
 		o.Empfaenger, o.Objekt, o.Betreff, o.Anrede = "", "", "", calc.DefaultOfferte().Anrede

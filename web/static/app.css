@@ -358,3 +358,5 @@ a.chip{text-decoration:none;color:var(--fg)}
  #print .pruef-print .n{text-align:right} #print .pruef-print tr.diff td{background:#f6dede} #print .pruef-print .hint{font-size:8.5pt;color:#555}
  #print .pruef-print summary{list-style:none} #print .pruef-print h1{font-size:15pt;margin:0 0 4px} #print .pruef-print h3{font-size:12pt;margin:0} #print .pruef-print h4{font-size:10pt;margin:12px 0 4px}
  #print .pruef-print .pill{font-size:8pt;padding:0 5px;border:1px solid #999;border-radius:8px} #print .pruef-print li{margin:3px 0;font-size:9pt}}
+
+input.warnf{background:var(--warn-soft)}

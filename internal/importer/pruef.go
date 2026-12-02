@@ -91,7 +91,7 @@ func readExcelRef(f *excelize.File) *ExcelRef {
 	}
 	ref := &ExcelRef{Werte: map[string]float64{}, Prozent: map[string]float64{}, Konten: []ExcelKonto{}, Stunden: []ExcelStunden{}, Hinweise: []Hinweis{}}
 	g := func(row int, c string) float64 { return b.n(row-1, col(c)) }
-	for k, row := range map[string]int{"brutto": 16, "rabatt": 17, "skonto": 19, "bauabzug": 21, "netto": 22, "mwst": 23, "inkl": 24, "material": 52, "direkt": 63, "db_chf": 65} {
+	for k, row := range map[string]int{"brutto": 16, "rabatt": 17, "skonto": 19, "zt1": 18, "zt2": 20, "bauabzug": 21, "netto": 22, "mwst": 23, "inkl": 24, "material": 52, "direkt": 63, "db_chf": 65} {
 		ref.Werte[k] = g(row, "G")
 	}
 	ref.Werte["db_pct"] = g(65, "H")
