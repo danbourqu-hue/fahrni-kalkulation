@@ -150,6 +150,7 @@ func (s *Store) migrateAccess() error {
 		{"projects", "standort", "TEXT NOT NULL DEFAULT ''"},
 		{"projects", "abteilung", "TEXT NOT NULL DEFAULT ''"},
 		{"projects", "created_by", "INTEGER NOT NULL DEFAULT 0"},
+		{"positions", "edv", "INTEGER NOT NULL DEFAULT 0"},
 	}
 	fresh := !s.hasColumn("projects", "created_by")
 	for _, a := range add {
@@ -545,7 +546,8 @@ type Position struct {
 	Ovr       map[string]*calc.Override `json:"ovr"`
 	Lines     []calc.Line               `json:"lines"`
 	Labor     []calc.Labor              `json:"labor"`
-	EPRef     *float64                  `json:"ep_ref"` // Referenzpreis, z. B. aus Excel übernommen
+	EPRef     *float64                  `json:"ep_ref"`        // Referenzpreis, z. B. aus Excel übernommen
+	EDV       int                       `json:"edv,omitempty"` // EDV-Nr. aus der Excel-Kalkulation (Devi Spalte A)
 	Version   int64                     `json:"version"`
 	UpdatedAt string                    `json:"updated_at"`
 	UpdatedBy string                    `json:"updated_by"`
@@ -555,13 +557,13 @@ func (p Position) Calc() calc.Position {
 	return calc.Position{Stk: p.Stk, B: p.B, H: p.H, TB: p.TB, Ovr: p.Ovr, Lines: p.Lines, Labor: p.Labor}
 }
 
-const posCols = `p.id,p.project_id,p.sort,p.pos,p.typ,p.typtitle,p.grp,p.text,p.ort,p.einh,p.b,p.h,p.stk,p.tb,p.ovr,p.lines,p.labor,p.ep_ref,p.version,p.updated_at,COALESCE(u.name,'')`
+const posCols = `p.id,p.project_id,p.sort,p.pos,p.typ,p.typtitle,p.grp,p.text,p.ort,p.einh,p.b,p.h,p.stk,p.tb,p.ovr,p.lines,p.labor,p.ep_ref,p.edv,p.version,p.updated_at,COALESCE(u.name,'')`
 
 func scanPos(r interface{ Scan(...any) error }) (Position, error) {
 	var p Position
 	var lines, labor, ovr string
 	err := r.Scan(&p.ID, &p.ProjectID, &p.Sort, &p.Pos, &p.Typ, &p.TypTitle, &p.Grp, &p.Text, &p.Ort, &p.Einh, &p.B, &p.H, &p.Stk, &p.TB,
-		&ovr, &lines, &labor, &p.EPRef, &p.Version, &p.UpdatedAt, &p.UpdatedBy)
+		&ovr, &lines, &labor, &p.EPRef, &p.EDV, &p.Version, &p.UpdatedAt, &p.UpdatedBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrNotFound
 	}
@@ -678,9 +680,9 @@ func (s *Store) AddPositions(projectID int64, ps []Position, by User, note strin
 		l, _ := json.Marshal(p.Lines)
 		lb, _ := json.Marshal(p.Labor)
 		ov, _ := json.Marshal(p.Ovr)
-		if _, err := tx.Exec(`INSERT INTO positions(project_id,sort,pos,typ,typtitle,grp,text,ort,einh,b,h,stk,tb,ovr,lines,labor,ep_ref,updated_at,updated_by)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, projectID, maxSort+(i+1)*10, p.Pos, p.Typ, p.TypTitle, p.Grp, p.Text, p.Ort, p.Einh,
-			p.B, p.H, p.Stk, p.TB, string(ov), string(l), string(lb), p.EPRef, t, by.ID); err != nil {
+		if _, err := tx.Exec(`INSERT INTO positions(project_id,sort,pos,typ,typtitle,grp,text,ort,einh,b,h,stk,tb,ovr,lines,labor,ep_ref,edv,updated_at,updated_by)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, projectID, maxSort+(i+1)*10, p.Pos, p.Typ, p.TypTitle, p.Grp, p.Text, p.Ort, p.Einh,
+			p.B, p.H, p.Stk, p.TB, string(ov), string(l), string(lb), p.EPRef, p.EDV, t, by.ID); err != nil {
 			return 0, err
 		}
 	}
@@ -706,9 +708,9 @@ func (s *Store) UpdatePosition(p Position, by User) (Position, error) {
 	l, _ := json.Marshal(p.Lines)
 	lb, _ := json.Marshal(p.Labor)
 	ov, _ := json.Marshal(p.Ovr)
-	res, err := s.db.Exec(`UPDATE positions SET pos=?,typ=?,typtitle=?,grp=?,text=?,ort=?,einh=?,b=?,h=?,stk=?,tb=?,ovr=?,lines=?,labor=?,ep_ref=?,
+	res, err := s.db.Exec(`UPDATE positions SET pos=?,typ=?,typtitle=?,grp=?,text=?,ort=?,einh=?,b=?,h=?,stk=?,tb=?,ovr=?,lines=?,labor=?,ep_ref=?,edv=?,
 		version=version+1,updated_at=?,updated_by=? WHERE id=? AND version=?`,
-		p.Pos, p.Typ, p.TypTitle, p.Grp, p.Text, p.Ort, p.Einh, p.B, p.H, p.Stk, p.TB, string(ov), string(l), string(lb), p.EPRef, now(), by.ID, p.ID, p.Version)
+		p.Pos, p.Typ, p.TypTitle, p.Grp, p.Text, p.Ort, p.Einh, p.B, p.H, p.Stk, p.TB, string(ov), string(l), string(lb), p.EPRef, p.EDV, now(), by.ID, p.ID, p.Version)
 	if err != nil {
 		return p, err
 	}

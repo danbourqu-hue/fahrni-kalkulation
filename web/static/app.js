@@ -597,7 +597,7 @@ function d_count(D) { const have = new Set(POS.map(p => p.id)); return D.ids.fil
 function vDetail(dbi) {
   const V = shell("abschluss"), s = S(); s.detailbudgets = s.detailbudgets || [];
   const isNew = dbi === "neu", D = isNew ? { name: "", ids: [], note: "" } : { ...s.detailbudgets[+dbi], ids: [...s.detailbudgets[+dbi].ids] };
-  const sel = new Set(D.ids), F = { q: "", haus: "Alle", fas: "Alle", grp: "Alle", typ: "Alle", prod: D.produkt || "Alle", zeile: D.zeile || "" };
+  const sel = new Set(D.ids), F = { q: "", edv: "", haus: "Alle", fas: "Alle", grp: "Alle", typ: "Alle", prod: D.produkt || "Alle", zeile: D.zeile || "" };
   const prods = ["Alle", ...GROUPS.map(g => g.k).filter(k => POS.some(p => p.lines.some(l => l.g === k)))];
   const P = () => ({ produkt: F.prod === "Alle" ? "" : F.prod, zeile: F.zeile.trim() }), hasP = () => { const x = P(); return !!(x.produkt || x.zeile); };
   const hs = ["Alle", ...[...new Set(POS.map(p => ortParts(p.ort).haus))].sort()];
@@ -612,6 +612,7 @@ function vDetail(dbi) {
     <p class="hint" style="margin:-6px 0 0">Mit Produkt zählen nur dessen Materialkosten (Menge × EP × Faktor), z. B. alles Glas oder die Oberfläche nur der Türen. Das ergibt den Zielpreis für die Anfrage beim Lieferanten.</p>
     <div class="eyebrow">2. Positionen filtern</div>
     <div class="filters"><input type="search" id="db-q" placeholder="Suche: Pos., Typ, Beschrieb …" aria-label="Positionen suchen">
+     ${POS.some(p => p.edv) ? `<input type="search" id="db-e" placeholder="EDV-Nr. wie im Excel, z. B. 15-20, 30-35" aria-label="EDV-Nummern von bis" style="min-width:250px">` : ""}
      <select id="db-h" aria-label="Haus">${opt(hs, F.haus, "Alle Häuser")}</select>
      <select id="db-f" aria-label="Fassade">${opt(["Alle", "Nord", "Ost", "Süd", "West"], F.fas, "Alle Fassaden")}</select>
      <select id="db-g" aria-label="Gruppe">${opt(grps, F.grp, "Alle Gruppen")}</select>
@@ -621,9 +622,11 @@ function vDetail(dbi) {
     <div id="db-sum" class="spread" style="background:var(--accent-soft);border-radius:12px;padding:10px 14px"></div></div>
    <div id="db-list"></div>`;
   const filtered = () => { const q = F.q.trim().toLowerCase(); return POS.filter(p => { const o = ortParts(p.ort);
-    return (!hasP() || prodOf(p, P()).chf) && (F.haus === "Alle" || o.haus === F.haus) && (F.fas === "Alle" || o.fas === F.fas) && (F.grp === "Alle" || shortGrp(p.grp) === F.grp) && (F.typ === "Alle" || (p.typ || "ohne Typ") === F.typ)
+    return (!hasP() || prodOf(p, P()).chf) && edvOk(p) && (F.haus === "Alle" || o.haus === F.haus) && (F.fas === "Alle" || o.fas === F.fas) && (F.grp === "Alle" || shortGrp(p.grp) === F.grp) && (F.typ === "Alle" || (p.typ || "ohne Typ") === F.typ)
       && (!q || (p.pos + " " + p.typ + " " + p.typtitle + " " + p.text + " " + p.ort).toLowerCase().includes(q)); }); };
-  const desc = () => [P().produkt, P().zeile && "«" + P().zeile + "»", F.haus !== "Alle" && F.haus, F.fas !== "Alle" && "Fassade " + F.fas, F.grp !== "Alle" && F.grp, F.typ !== "Alle" && "Typ " + F.typ, F.q && "«" + F.q + "»"].filter(Boolean).join(", ");
+  const edvR = () => F.edv.split(/[,;\s]+/).map(x => x.match(/^(\d+)(?:-(\d+))?$/)).filter(Boolean).map(m => [+m[1], +(m[2] || m[1])]);
+  const edvOk = p => { const R = edvR(); return !R.length || R.some(([a, b]) => p.edv >= a && p.edv <= b); };
+  const desc = () => [F.edv.trim() && "EDV " + F.edv.trim(), P().produkt, P().zeile && "«" + P().zeile + "»", F.haus !== "Alle" && F.haus, F.fas !== "Alle" && "Fassade " + F.fas, F.grp !== "Alle" && F.grp, F.typ !== "Alle" && "Typ " + F.typ, F.q && "«" + F.q + "»"].filter(Boolean).join(", ");
   function sum() { const L = POS.filter(p => sel.has(p.id)), gp = L.reduce((a, p) => a + calcP(p).gp, 0);
     if (hasP()) { const x = prodSum(L, P()); $("#db-sum").innerHTML = `<span><b>${L.length}</b> Positionen gewählt · Menge ${n3(x.qty)}</span><b>Zielpreis Einkauf ${esc(prodName(P()))} CHF ${chf(x.chf)}</b>`; return; }
     $("#db-sum").innerHTML = `<span><b>${L.length}</b> Positionen gewählt · ${chf(L.reduce((a, p) => a + calcP(p).m2, 0))} m²</span><b>Brutto CHF ${chf(gp)}</b>`; }
@@ -631,11 +634,12 @@ function vDetail(dbi) {
     $("#db-zl").innerHTML = Object.entries(c).sort((a, b) => b[1] - a[1]).slice(0, 40).map(([t]) => `<option value="${esc(t)}">`).join(""); }
   const MAXROWS = 400; // grosse Projekte: Tabelle zeigt die ersten 400, «alle gefilterten» wirkt trotzdem auf alle
   function list() { const LA = filtered(), L = LA.slice(0, MAXROWS), all = LA.length && LA.every(p => sel.has(p.id));
-    $("#db-list").innerHTML = `<div class="tbl-wrap"><table><thead><tr><th style="width:36px"><input type="checkbox" id="db-all" ${all ? "checked" : ""} aria-label="Alle gefilterten an- oder abwählen"></th><th>Pos.</th><th>Typ</th><th>Beschrieb</th><th>Ort</th><th class="n">Stk.</th>${hasP() ? `<th class="n">Menge</th><th class="n">${esc(prodName(P()))} CHF</th>` : ""}<th class="n">GP CHF</th></tr></thead><tbody>${
-      L.map(p => { const x = hasP() ? prodOf(p, P()) : null; return `<tr class="click" data-sel="${p.id}" style="${sel.has(p.id) ? "background:var(--accent-soft)" : ""}"><td><input type="checkbox" ${sel.has(p.id) ? "checked" : ""} aria-label="Pos. ${esc(p.pos)} wählen"></td><td class="mono">${esc(p.pos)}</td><td><b>${esc(p.typ)}</b></td><td>${esc(p.text)}</td><td class="muted">${esc(p.ort)}</td><td class="n">${n3(p.stk)}</td>${x ? `<td class="n">${n3(x.qty)}</td><td class="n"><b>${chf(x.chf)}</b></td>` : ""}<td class="n">${chf(calcP(p).gp)}</td></tr>`; }).join("") || `<tr><td colspan="9" class="muted">Keine Positionen für diesen Filter.</td></tr>`}</tbody></table></div>${LA.length > MAXROWS ? `<p class="hint">Angezeigt sind die ersten ${MAXROWS} von ${LA.length} gefilterten Positionen. «Alle gefilterten hinzufügen» nimmt alle ${LA.length}. Zum Anschauen den Filter enger setzen.</p>` : ""}`;
+    $("#db-list").innerHTML = `<div class="tbl-wrap"><table><thead><tr><th style="width:36px"><input type="checkbox" id="db-all" ${all ? "checked" : ""} aria-label="Alle gefilterten an- oder abwählen"></th>${POS.some(p => p.edv) ? "<th class=\"n\">EDV</th>" : ""}<th>Pos.</th><th>Typ</th><th>Beschrieb</th><th>Ort</th><th class="n">Stk.</th>${hasP() ? `<th class="n">Menge</th><th class="n">${esc(prodName(P()))} CHF</th>` : ""}<th class="n">GP CHF</th></tr></thead><tbody>${
+      L.map(p => { const x = hasP() ? prodOf(p, P()) : null; return `<tr class="click" data-sel="${p.id}" style="${sel.has(p.id) ? "background:var(--accent-soft)" : ""}"><td><input type="checkbox" ${sel.has(p.id) ? "checked" : ""} aria-label="Pos. ${esc(p.pos)} wählen"></td>${POS.some(q => q.edv) ? `<td class="n muted">${p.edv || ""}</td>` : ""}<td class="mono">${esc(p.pos)}</td><td><b>${esc(p.typ)}</b></td><td>${esc(p.text)}</td><td class="muted">${esc(p.ort)}</td><td class="n">${n3(p.stk)}</td>${x ? `<td class="n">${n3(x.qty)}</td><td class="n"><b>${chf(x.chf)}</b></td>` : ""}<td class="n">${chf(calcP(p).gp)}</td></tr>`; }).join("") || `<tr><td colspan="9" class="muted">Keine Positionen für diesen Filter.</td></tr>`}</tbody></table></div>${LA.length > MAXROWS ? `<p class="hint">Angezeigt sind die ersten ${MAXROWS} von ${LA.length} gefilterten Positionen. «Alle gefilterten hinzufügen» nimmt alle ${LA.length}. Zum Anschauen den Filter enger setzen.</p>` : ""}`;
     $("#db-all").onchange = e => { LA.forEach(p => e.target.checked ? sel.add(p.id) : sel.delete(p.id)); list(); sum(); };
     V.querySelectorAll("[data-sel]").forEach(tr => tr.onclick = () => { const id = +tr.dataset.sel; sel.has(id) ? sel.delete(id) : sel.add(id); list(); sum(); }); }
   $("#db-q").oninput = e => { F.q = e.target.value; list(); };
+  if ($("#db-e")) $("#db-e").oninput = e => { F.edv = e.target.value; list(); };
   $("#db-p").onchange = e => { F.prod = e.target.value; zl(); list(); sum(); };
   $("#db-z").oninput = e => { F.zeile = e.target.value; list(); sum(); };
   [["db-h", "haus"], ["db-f", "fas"], ["db-g", "grp"], ["db-t", "typ"]].forEach(([id, k]) => $("#" + id).onchange = e => { F[k] = e.target.value; list(); });

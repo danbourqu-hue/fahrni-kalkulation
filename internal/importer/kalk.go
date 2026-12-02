@@ -92,7 +92,7 @@ func ParseKalkulation(r io.Reader) (KalkResult, error) {
 		if einh == "" {
 			einh = "Stk"
 		}
-		p := store.Position{Pos: pos, Text: text, TB: int(devi.n(r, col("C"))), Stk: devi.n(r, col("D")), Einh: einh}
+		p := store.Position{Pos: pos, Text: text, TB: int(devi.n(r, col("C"))), Stk: devi.n(r, col("D")), Einh: einh, EDV: int(idx)}
 		if b, ok := devi.f(r, col("H")); ok {
 			p.B = &b
 		}
@@ -118,6 +118,29 @@ func ParseKalkulation(r io.Reader) (KalkResult, error) {
 		return res, errors.New("keine Positionen im Blatt «Devi» gefunden")
 	}
 	ref.Positionen = len(res.Positions)
+	seen := map[string][]int{}
+	var dups []string
+	for _, p := range res.Positions {
+		if p.Pos != "" {
+			if len(seen[p.Pos]) == 1 {
+				dups = append(dups, p.Pos)
+			}
+			seen[p.Pos] = append(seen[p.Pos], p.EDV)
+		}
+	}
+	if len(dups) > 0 {
+		parts := make([]string, 0, len(dups))
+		for _, d := range dups {
+			e := seen[d]
+			s := make([]string, len(e))
+			for i, x := range e {
+				s[i] = strconv.Itoa(x)
+			}
+			parts = append(parts, fmt.Sprintf("%s (EDV %s)", d, strings.Join(s, ", ")))
+		}
+		hint(Hinweis{Art: "info", Thema: "Pos.-Nr. mehrfach", Text: fmt.Sprintf("%d Pos.-Nummern kommen im Devi mehrfach vor, jede Zeile zählt im Brutto: %s. Für ein Detailbudget nach EDV-Nr. auswählen, wie im Excel, sonst fehlt leicht eine Zeile.", len(dups), list(parts))})
+	}
+
 	fak := map[string]map[float64]int{}
 	for _, p := range res.Positions {
 		for _, l := range p.Labor {
@@ -315,7 +338,7 @@ func Merge(existing []store.Position, kalk []store.Position) (updated []store.Po
 		}
 		used[found] = true
 		e := existing[found]
-		e.Lines, e.Labor, e.TB, e.Ovr, e.EPRef = k.Lines, k.Labor, k.TB, k.Ovr, k.EPRef
+		e.Lines, e.Labor, e.TB, e.Ovr, e.EPRef, e.EDV = k.Lines, k.Labor, k.TB, k.Ovr, k.EPRef, k.EDV
 		e.Stk = k.Stk // Menge aus der Excel-Kalkulation gilt (z. B. Stück statt Laufmeter)
 		updated = append(updated, e)
 	}
