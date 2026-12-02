@@ -64,7 +64,8 @@ func ParseKalkulation(r io.Reader) (KalkResult, error) {
 	}
 	res.Excel = ref
 	hint := func(h Hinweis) { ref.Hinweise = append(ref.Hinweise, h) }
-	var null0, hand []string
+	var null0, hand, hidGP []string
+	hidN, hidSum := 0, 0.0
 	handN := 0
 	if kopf, err := readSheet(f, "Kopfdaten"); err == nil {
 		res.Projekt = kopf.s(21, col("C"))
@@ -80,6 +81,13 @@ func ParseKalkulation(r io.Reader) (KalkResult, error) {
 		// Unterpositionen ohne Pos.-Nummer zählen im Excel mit, sobald Stück und Preis eingetragen sind.
 		sub := pos == "" && text != "" && devi.n(r, col("D")) != 0 && devi.n(r, col("M")) != 0
 		gp := devi.n(r, col("N"))
+		if vis, err := f.GetRowVisible("Devi", r+1); err == nil && !vis && ok {
+			hidN++
+			if gp != 0 {
+				hidGP = append(hidGP, fmt.Sprintf("EDV %d", int(idx)))
+				hidSum += gp
+			}
+		}
 		if !ok || (pos == "" && !sub) || idx < 1 {
 			if gp != 0 && text != "" && !reSumme.MatchString(text) {
 				hint(Hinweis{Art: "warn", Thema: "Devi", Zelle: fmt.Sprintf("Devi!N%d", r+1), CHF: gp,
@@ -118,6 +126,14 @@ func ParseKalkulation(r io.Reader) (KalkResult, error) {
 		return res, errors.New("keine Positionen im Blatt «Devi» gefunden")
 	}
 	ref.Positionen = len(res.Positions)
+	if hidN > 0 {
+		h := Hinweis{Art: "info", Thema: "Ausgeblendet", Text: fmt.Sprintf("Im Devi sind %d Zeilen ausgeblendet (Filter). Die App liest sie trotzdem, die EDV-Nr. zählt sie mit wie im Excel. Keine davon hat einen G-Preis.", hidN)}
+		if len(hidGP) > 0 {
+			h.Art, h.CHF = "warn", hidSum
+			h.Text = fmt.Sprintf("Im Devi sind %d Zeilen ausgeblendet (Filter). %d davon haben einen G-Preis von zusammen %s und zählen im Brutto mit, auch wenn man sie im Excel nicht sieht: %s.", hidN, len(hidGP), fmtCHF(hidSum), list(hidGP))
+		}
+		hint(h)
+	}
 	seen := map[string][]int{}
 	var dups []string
 	for _, p := range res.Positions {
