@@ -91,7 +91,7 @@ function showChangePw(forced) {
 /* ---------- Gerüst ---------- */
 function shell(active) {
   const p = PROJ;
-  const pl = p ? [["cockpit", "◔", "Projekt-Dashboard"], ["positionen", "01", "Positionen"], ["erfassung", "02", "Positionserfassung"], ["abschluss", "03", "Abschluss & Budget"], ["offerte", "04", "Offerte"], ["sitzungen", "05", "Sitzungen"], ["ansaetze", "06", "Ansätze"], ["kopfdaten", "07", "Kopfdaten"], ["protokoll", "08", "Protokoll"]] : [];
+  const pl = p ? [["cockpit", "◔", "Projekt-Dashboard"], ["positionen", "01", "Positionen"], ["erfassung", "02", "Positionserfassung"], ["abschluss", "03", "Abschluss & Budget"], ["offerte", "04", "Offerte"], ["ta", "▦", "TA-Struktur"], ["sitzungen", "05", "Sitzungen"], ["ansaetze", "06", "Ansätze"], ["kopfdaten", "07", "Kopfdaten"], ["protokoll", "08", "Protokoll"]] : [];
   root.innerHTML = `<div class="app"><nav class="side" aria-label="Navigation">${logo("Kalkulation")}
    <div class="navlist"><a href="#/projekte" aria-current="${active === "projekte" ? "page" : "false"}"><span class="step">00</span>Projekte</a><a href="#/dashboard" aria-current="${active === "dashboard" ? "page" : "false"}"><span class="step">◔</span>Dashboard</a><a href="#/sitzungen" aria-current="${active === "sitzungen" && !p ? "page" : "false"}"><span class="step">☰</span>Sitzungen</a><a href="#/vorlage" aria-current="${active === "vorlage" ? "page" : "false"}"><span class="step">⧉</span>Projektvorlage</a>
    ${pl.length ? `<div class="sep"></div>` + pl.map(([k, s, n]) => `<a href="#/p/${p.id}/${k}" aria-current="${active === k ? "page" : "false"}"><span class="step">${s}</span>${n}</a>`).join("") : ""}
@@ -1398,6 +1398,7 @@ async function route() {
       if (v === "detailbudget") return vDetail(h[3]);
       if (v === "cockpit") return await vCockpit();
       if (v === "offerte") return await vOfferte();
+      if (v === "ta") return await vTA();
       if (v === "sitzungen") return await vSitzungen(h[3]);
       if (v === "ansaetze") return vAnsaetze();
       if (v === "kopfdaten") return await vKopfdaten();

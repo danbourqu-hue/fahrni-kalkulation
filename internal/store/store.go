@@ -65,6 +65,9 @@ CREATE TABLE IF NOT EXISTS import_checks(
   id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   created_at TEXT NOT NULL, created_by INTEGER, datei TEXT NOT NULL DEFAULT '', data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS import_checks_project ON import_checks(project_id, id);
+CREATE TABLE IF NOT EXISTS ta_struct(
+  project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL, updated_by INTEGER, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS config(
   key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by INTEGER);
 `
@@ -1129,4 +1132,63 @@ func (s *Store) SetConfigJSON(key string, v []byte, by User) error {
 		s.Audit(by.ID, 0, "config", 0, "geändert", key)
 	}
 	return err
+}
+
+// TAStruct ist die TA-Struktur eines Projekts (Baugruppen, Teilabschnitte, Termine) als JSON.
+type TAStruct struct {
+	ProjectID int64           `json:"project_id"`
+	Version   int64           `json:"version"`
+	UpdatedAt string          `json:"updated_at"`
+	UpdatedBy string          `json:"updated_by"`
+	Data      json.RawMessage `json:"data"`
+}
+
+// TAStruct liefert die TA-Struktur; Version 0 und leere Daten, wenn noch keine angelegt ist.
+func (s *Store) TAStruct(projectID int64) (TAStruct, error) {
+	t := TAStruct{ProjectID: projectID}
+	var d string
+	err := s.db.QueryRow(`SELECT t.version,t.updated_at,COALESCE(u.name,''),t.data FROM ta_struct t LEFT JOIN users u ON u.id=t.updated_by WHERE t.project_id=?`, projectID).
+		Scan(&t.Version, &t.UpdatedAt, &t.UpdatedBy, &d)
+	if errors.Is(err, sql.ErrNoRows) {
+		t.Data = json.RawMessage("null")
+		return t, nil
+	}
+	if err != nil {
+		return t, err
+	}
+	t.Data = json.RawMessage(d)
+	return t, nil
+}
+
+// SaveTAStruct speichert, wenn version der gespeicherten entspricht (sonst ErrConflict).
+func (s *Store) SaveTAStruct(projectID, version int64, data []byte, by User) (TAStruct, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return TAStruct{}, err
+	}
+	defer tx.Rollback()
+	var cur int64
+	err = tx.QueryRow("SELECT version FROM ta_struct WHERE project_id=?", projectID).Scan(&cur)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return TAStruct{}, err
+	}
+	if cur != version {
+		return TAStruct{}, ErrConflict
+	}
+	if cur == 0 {
+		_, err = tx.Exec("INSERT INTO ta_struct(project_id,version,updated_at,updated_by,data) VALUES(?,1,?,?,?)", projectID, now(), by.ID, string(data))
+	} else {
+		_, err = tx.Exec("UPDATE ta_struct SET version=version+1,updated_at=?,updated_by=?,data=? WHERE project_id=?", now(), by.ID, string(data), projectID)
+	}
+	if err != nil {
+		return TAStruct{}, err
+	}
+	if _, err := tx.Exec("INSERT INTO audit(ts,user_id,project_id,entity,entity_id,action,detail) VALUES(?,?,?,?,?,?,?)",
+		now(), by.ID, projectID, "ta", projectID, "geändert", "TA-Struktur gespeichert"); err != nil {
+		return TAStruct{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return TAStruct{}, err
+	}
+	return s.TAStruct(projectID)
 }
