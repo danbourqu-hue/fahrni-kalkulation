@@ -205,16 +205,16 @@ function vPositionen() {
   const grps = ["Alle", ...new Set(POS.map(p => shortGrp(p.grp)))];
   const hs = ["Alle", ...[...new Set(POS.map(p => ortParts(p.ort).haus))].sort()];
   V.innerHTML = projHeader(canEdit() ? `<div class="row"><button class="btn" id="impLV">LV importieren</button><button class="btn" id="impK">Excel-Kalkulation übernehmen</button><button class="btn primary" id="addP">+ Position</button>
-    <input type="file" id="fLV" accept=".xlsx,.xls" hidden><input type="file" id="fK" accept=".xlsm,.xlsx" hidden></div>` : "") + kpis() + (POS.length ? `
+    <input type="file" id="fLV" accept=".xlsx,.xls" hidden><input type="file" id="fK" accept=".xlsm,.xlsx" hidden></div>` : "") + kpis() + `<div id="pruef-top"></div>` + (POS.length ? `
    <div class="card" style="display:flex;flex-direction:column;gap:12px"><div class="filters">
     <input type="search" id="q" placeholder="Suche: Pos., Typ, Beschrieb, Haus …" value="${esc(filt.q)}" aria-label="Positionen suchen">
     <select id="fh" aria-label="Haus">${hs.map(h => `<option ${h === filt.haus ? "selected" : ""}>${esc(h)}</option>`).join("")}</select>
     <select id="ff" aria-label="Fassade">${["Alle", "Nord", "Ost", "Süd", "West"].map(h => `<option value="${h}" ${h === filt.fas ? "selected" : ""}>${h === "Alle" ? "Alle Fassaden" : h}</option>`).join("")}</select>
     <div class="seg" role="group" aria-label="Ansicht"><button data-m="kacheln" aria-pressed="${filt.mode === "kacheln"}">Kacheln</button><button data-m="liste" aria-pressed="${filt.mode === "liste"}">Liste</button></div>
     ${POS.some(p => Calc.manual(p)) ? `<button class="chip" id="fman" aria-pressed="${filt.man}" title="Nur Positionen mit von Hand eingegebenen Zahlen">✎ Nur von Hand geänderte</button>` : ""}</div>
-    <div class="chips">${grps.map(g => `<button class="chip" data-g="${esc(g)}" aria-pressed="${g === filt.grp}">${esc(g)}</button>`).join("")}</div></div><div id="res"></div>`
-    : `<div class="card empty"><h3>Noch keine Positionen</h3><p class="muted">Importiere das Leistungsverzeichnis des Kunden (Excel) oder übernimm eine bestehende Excel-Kalkulation.</p></div>`);
-  loadDB();
+    <div class="chips">${grps.map(g => `<button class="chip" data-g="${esc(g)}" aria-pressed="${g === filt.grp}">${esc(g)}</button>`).join("")}</div></div><div id="res"></div><div id="pruef"></div>`
+    : `<div id="pruef"></div><div class="card empty"><h3>Noch keine Positionen</h3><p class="muted">Importiere das Leistungsverzeichnis des Kunden (Excel) oder übernimm eine bestehende Excel-Kalkulation.</p></div>`);
+  loadDB(); loadPruef();
   if (canEdit()) {
     $("#impLV").onclick = () => $("#fLV").click(); $("#impK").onclick = () => $("#fK").click();
     $("#fLV").onchange = e => upload(e.target, "lv"); $("#fK").onchange = e => upload(e.target, "kalkulation");
@@ -257,6 +257,104 @@ async function upload(input, kind) {
     toast(kind === "lv" ? `LV eingelesen: ${r.count} Positionen in ${r.typen} Typen.` : `Kalkulation übernommen: ${r.aktualisiert} Positionen ergänzt, ${r.neu} neu angelegt${r.manuell ? `, ${r.manuell} Handeingaben aus Excel erkannt und gelb markiert` : ""}.`);
     await loadProject(PROJ.id); vPositionen();
   } catch (e) { fail(e); } finally { input.value = ""; }
+}
+
+/* ---------- Prüfbericht Excel-Import ---------- */
+// Vergleicht die Zahlen aus der zuletzt eingelesenen Excel-Kalkulation mit den laufend gerechneten Zahlen der App.
+async function loadPruef() {
+  const box = $("#pruef"), top = $("#pruef-top"); if (!box) return;
+  let cs, t;
+  try { [cs, t] = await Promise.all([api("GET", `/api/projekte/${PROJ.id}/importpruefung`), api("GET", `/api/projekte/${PROJ.id}/total`)]); } catch (e) { return; }
+  if (!cs.length || !cs[0].data || !$("#pruef")) return;
+  const R = pruefRows(cs[0].data, t.total);
+  const nDiff = R.diffs, nWarn = R.warn;
+  top.innerHTML = `<a class="pruef-banner ${nDiff ? "bad" : nWarn ? "warn" : "good"}" href="#pruef" id="pruef-jump"><b>${nDiff ? `⚠ ${nDiff} Differenz${nDiff > 1 ? "en" : ""} zur Excel-Kalkulation` : "✓ Zahlen stimmen mit der Excel-Kalkulation überein"}</b>
+    <span>${esc(cs[0].datei)} · eingelesen ${when(cs[0].created_at)}${nWarn ? ` · ${nWarn} Hinweis${nWarn > 1 ? "e" : ""} zu prüfen` : ""}</span><span class="go">Prüfbericht ↓</span></a>`;
+  $("#pruef-jump").onclick = e => { e.preventDefault(); box.scrollIntoView({ behavior: "smooth" }); const d = box.querySelector("details"); if (d) d.open = true; };
+  box.innerHTML = pruefCard(cs, R);
+  box.querySelectorAll("tr[data-id]").forEach(tr => tr.onclick = () => location.hash = `#/p/${PROJ.id}/erfassung/${tr.dataset.id}`);
+  const pr = box.querySelector("#pruef-print"); if (pr) pr.onclick = () => printPruef(cs[0], R);
+}
+function pruefRows(x, T) {
+  const ok = (a, b, tol = 1) => Math.abs((a || 0) - (b || 0)) < tol;
+  const W = x.werte || {}, s = S(), zs = s.zuschlaege || [];
+  const row = (label, ex, app, note, tol) => ({ label, ex, app, ok: ok(ex, app, tol), note: note || "" });
+  // Positionen: EP der App gegen EP aus Devi Spalte M
+  const epDiff = [], ohneRef = [];
+  POS.forEach(p => { const c = calcP(p), q = +p.stk || 0;
+    if (p.ep_ref == null) { if (q && c.gp) ohneRef.push({ p, c }); return; }
+    if (!ok(c.ep, p.ep_ref)) epDiff.push({ p, c, d: c.ep - p.ep_ref, gp: (c.ep - p.ep_ref) * q }); });
+  const epSum = epDiff.reduce((a, e) => a + e.gp, 0), ohneSum = ohneRef.reduce((a, e) => a + e.c.gp, 0);
+  const brNote = [epDiff.length && `${epDiff.length} Position(en) mit anderem EP, Wirkung ${chf(epSum, 2)}`, ohneRef.length && `${ohneRef.length} Position(en) nicht aus dem Excel, ${chf(ohneSum, 2)}`].filter(Boolean).join("; ");
+  const sum = [row("Brutto", W.brutto, T.brutto, brNote), row(`Rabatt ${x.prozent?.rabatt ?? ""} %`, W.rabatt, T.rabatt), row(`Skonto ${x.prozent?.skonto ?? ""} %`, W.skonto, T.skonto),
+    row(`Bauabzüge ${x.prozent?.bauabzug ?? ""} %`, W.bauabzug, (T.bauabzug || 0) + (T.pauschalabzug || 0), T.pauschalabzug ? `inkl. Pauschalabzug ${chf(T.pauschalabzug, 2)}` : ""),
+    row("Netto exkl. MWST", W.netto, T.netto), row(`MWST ${x.prozent?.mwst ?? ""} %`, W.mwst, T.mwst), row("Netto inkl. MWST", W.inkl, T.inkl)];
+  const pct = [["rabatt", "Rabatt"], ["skonto", "Skonto"], ["bauabzug", "Bauabzüge"], ["mwst", "MWST"]].filter(([k]) => x.prozent && x.prozent[k] != null && !ok(x.prozent[k], s[k], 0.0001))
+    .map(([k, n]) => `${n}: im Excel ${x.prozent[k]} %, in der App ${s[k]} % (unter «Ansätze» geändert)`);
+  // Konten
+  const used = new Set();
+  const zFor = k => zs.filter((z, i) => { const hit = k.konto ? (z.t || "").includes(k.konto) : (z.t || "").toLowerCase().includes((k.label || "").toLowerCase()); if (hit) used.add(i); return hit; });
+  const konten = [], div = { label: "Diverse Leistungen Nr. 1–3", ex: 0, app: T.by_group?.Diverses || 0, notes: [] };
+  (x.konten || []).forEach(k => {
+    if (k.gruppe === "Diverses") { div.ex += k.chf; if (k.bem) div.notes.push(k.bem); return; }
+    let app = k.gruppe === "=transport" ? T.transport : k.gruppe === "=finanz" ? T.finanz : (T.by_group?.[k.gruppe] || 0);
+    const z = k.gruppe && !k.gruppe.startsWith("=") ? zFor(k) : []; app += z.reduce((a, q) => a + q.v, 0);
+    if (!k.chf && !app) return;
+    konten.push(row(k.label, k.chf, app, [k.bem, z.length && `inkl. Zuschlag ${z.map(q => chf(q.v, 2)).join(", ")}`, !k.gruppe && "keine Gruppe in der App"].filter(Boolean).join(" · ")));
+  });
+  if (div.ex || div.app) konten.push(row(div.label, div.ex, div.app, div.notes.join(" · ")));
+  const rest = zs.filter((z, i) => !used.has(i));
+  if (rest.length) konten.push(row("Zuschläge ohne Konto", 0, rest.reduce((a, z) => a + z.v, 0), rest.map(z => z.t).join(", ")));
+  const groups = Object.keys(T.by_group || {}).filter(g => g !== "Diverses" && T.by_group[g] && !(x.konten || []).some(k => k.gruppe === g));
+  groups.forEach(g => konten.push(row(g, 0, T.by_group[g], "Gruppe der App ohne Budget-Konto im Excel")));
+  const matApp = Object.values(T.by_group || {}).reduce((a, v) => a + v, 0) + (T.zuschlaege || 0) + (T.transport || 0) + (T.finanz || 0);
+  konten.push({ ...row("Zwischentotal Material + Fremdaufwand", W.material, matApp), sum: true });
+  // Stunden
+  const rates = s.rates || {}, std = (x.stunden || []).map(h => {
+    const appCHF = h.key === "tb" ? T.tb : (T.arbeit_chf?.[h.key] || 0), appStd = h.key === "tb" ? (rates.tb ? T.tb / rates.tb : 0) : (T.hours?.[h.key] || 0);
+    return { label: h.label, exStd: h.std, appStd, ex: h.chf, app: appCHF, ok: ok(h.chf, appCHF), note: !ok(h.ansatz, h.key === "tb" ? rates.tb : rates[h.key], 0.01) ? `Ansatz Excel ${chf(h.ansatz, 2)}, App ${chf(h.key === "tb" ? rates.tb : rates[h.key], 2)}` : "" };
+  }).filter(h => h.ex || h.app || h.exStd || h.appStd);
+  const res = [row("Total direkte Kosten", W.direkt, T.direkt), row("Deckungsbeitrag", W.db_chf, T.db_chf), { ...row("Deckungsbeitrag in %", W.db_pct, T.db_pct, "", 0.05), pct: true }];
+  const hin = (x.hinweise || []).slice().sort((a, b) => (a.art === "warn" ? 0 : 1) - (b.art === "warn" ? 0 : 1));
+  const all = [...sum, ...konten, ...std, ...res];
+  return { x, sum, pct, konten, std, res, epDiff, ohneRef, epSum, ohneSum, hin, diffs: all.filter(r => !r.ok).length + epDiff.length, warn: hin.filter(h => h.art === "warn").length + pct.length };
+}
+function pruefTable(rows, head = "Excel") {
+  return `<div class="tbl-wrap"><table class="pruef-t"><thead><tr><th>Bezeichnung</th><th class="n">${head} CHF</th><th class="n">App CHF</th><th class="n">Differenz</th><th></th><th>Bemerkung</th></tr></thead><tbody>${rows.map(r => {
+    const f = v => r.pct ? (v || 0).toFixed(2) + " %" : chf(v, 2), d = (r.app || 0) - (r.ex || 0);
+    return `<tr class="${r.ok ? "" : "diff"}${r.sum ? " sum" : ""}"><td>${esc(r.label)}</td><td class="n">${f(r.ex)}</td><td class="n">${f(r.app)}</td><td class="n">${r.ok ? "–" : (d > 0 ? "+" : "") + f(d)}</td><td>${r.ok ? `<span class="pill good">✓</span>` : `<span class="pill bad">≠</span>`}</td><td class="muted">${esc(r.note)}</td></tr>`; }).join("")}</tbody></table></div>`;
+}
+function pruefCard(cs, R) {
+  const c = cs[0], x = R.x;
+  const std = R.std.length ? `<div class="tbl-wrap"><table class="pruef-t"><thead><tr><th>Arbeit</th><th class="n">Std. Excel</th><th class="n">Std. App</th><th class="n">Excel CHF</th><th class="n">App CHF</th><th class="n">Differenz</th><th></th><th>Bemerkung</th></tr></thead><tbody>${R.std.map(h =>
+    `<tr class="${h.ok ? "" : "diff"}"><td>${esc(h.label)}</td><td class="n">${chf(h.exStd, 1)}</td><td class="n">${chf(h.appStd, 1)}</td><td class="n">${chf(h.ex, 2)}</td><td class="n">${chf(h.app, 2)}</td><td class="n">${h.ok ? "–" : (h.app > h.ex ? "+" : "") + chf(h.app - h.ex, 2)}</td><td>${h.ok ? `<span class="pill good">✓</span>` : `<span class="pill bad">≠</span>`}</td><td class="muted">${esc(h.note)}</td></tr>`).join("")}</tbody></table></div>` : "";
+  const ep = R.epDiff.length ? `<h4>Positionen mit anderem Einheitspreis</h4><p class="hint">Klick auf eine Zeile öffnet die Position. Dort lässt sich der Wert korrigieren oder als Handeingabe fixieren.</p>
+    <div class="tbl-wrap"><table class="pruef-t"><thead><tr><th>Pos.</th><th>Typ</th><th>Beschrieb</th><th class="n">Stk.</th><th class="n">EP Excel</th><th class="n">EP App</th><th class="n">Diff. EP</th><th class="n">Wirkung GP</th></tr></thead><tbody>${R.epDiff.map(e =>
+      `<tr class="click diff" data-id="${e.p.id}"><td class="mono">${esc(e.p.pos)}</td><td><b>${esc(e.p.typ)}</b></td><td>${esc(e.p.text)}</td><td class="n">${n3(e.p.stk)}</td><td class="n">${chf(e.p.ep_ref, 2)}</td><td class="n">${chf(e.c.ep, 2)}</td><td class="n">${chf(e.d, 2)}</td><td class="n">${chf(e.gp, 2)}</td></tr>`).join("")}</tbody>
+      <tfoot><tr><td colspan="7">Wirkung auf das Brutto</td><td class="n">${chf(R.epSum, 2)}</td></tr></tfoot></table></div>` : `<p class="hint">✓ Alle ${x.positionen} Positionen haben in der App denselben Einheitspreis wie im Excel.</p>`;
+  const ohne = R.ohneRef.length ? `<h4>Positionen, die nicht aus dem Excel stammen</h4><div class="tbl-wrap"><table class="pruef-t"><thead><tr><th>Pos.</th><th>Typ</th><th>Beschrieb</th><th class="n">Stk.</th><th class="n">EP App</th><th class="n">GP App</th></tr></thead><tbody>${R.ohneRef.map(e =>
+    `<tr class="click" data-id="${e.p.id}"><td class="mono">${esc(e.p.pos)}</td><td><b>${esc(e.p.typ)}</b></td><td>${esc(e.p.text)}</td><td class="n">${n3(e.p.stk)}</td><td class="n">${chf(e.c.ep, 2)}</td><td class="n">${chf(e.c.gp, 2)}</td></tr>`).join("")}</tbody>
+    <tfoot><tr><td colspan="5">Zusätzlich im Brutto der App</td><td class="n">${chf(R.ohneSum, 2)}</td></tr></tfoot></table></div>` : "";
+  const hin = R.hin.length || R.pct.length ? `<h4>Unklarheiten und Hinweise</h4><ul class="pruef-h">${R.pct.map(t => `<li class="warn"><span class="pill warn">Ansätze</span> ${esc(t)}</li>`).join("")}${R.hin.map(h =>
+    `<li class="${h.art}"><span class="pill ${h.art === "warn" ? "warn" : ""}">${esc(h.thema)}</span> ${esc(h.text)}${h.zelle ? ` <span class="mono muted">${esc(h.zelle)}</span>` : ""}</li>`).join("")}</ul>` : "";
+  return `<section class="card pruef"><details ${R.diffs || R.warn ? "open" : ""}><summary><div class="spread"><div><h3>Prüfbericht Excel-Import</h3>
+    <div class="muted">${esc(c.datei)} · eingelesen ${when(c.created_at)}${c.created_by ? " von " + esc(c.created_by) : ""} · ${x.positionen} Positionen</div></div>
+    <div class="row">${R.diffs ? `<span class="pill bad">${R.diffs} Differenz${R.diffs > 1 ? "en" : ""}</span>` : `<span class="pill good">✓ stimmt überein</span>`}${R.warn ? `<span class="pill warn">${R.warn} Hinweis${R.warn > 1 ? "e" : ""}</span>` : ""}<button class="btn small" id="pruef-print" type="button">Drucken / PDF</button></div></div></summary>
+    <p class="hint">Links stehen die Zahlen, die beim Einlesen im Excel standen, rechts die aktuellen Zahlen der App. Wer eine Position oder einen Ansatz korrigiert, sieht das hier sofort: aus ≠ wird ✓.</p>
+    <h4>Zusammenstellung</h4>${pruefTable(R.sum)}
+    <h4>Konten der Kostenzusammenstellung</h4>${pruefTable(R.konten)}
+    ${std ? `<h4>Arbeitsstunden</h4>${std}` : ""}
+    <h4>Resultat</h4>${pruefTable(R.res)}
+    ${ep}${ohne}${hin}
+    ${cs.length > 1 ? `<p class="hint">Frühere Importe: ${cs.slice(1).map(o => esc(o.datei) + " (" + when(o.created_at) + ")").join(", ")}</p>` : ""}</details></section>`;
+}
+function printPruef(c, R) {
+  const P = document.getElementById("print") || document.body.appendChild(Object.assign(document.createElement("div"), { id: "print" }));
+  const tmp = document.createElement("div"); tmp.innerHTML = pruefCard([c], R);
+  const d = tmp.querySelector("details"); d.open = true; tmp.querySelector("#pruef-print").remove();
+  P.innerHTML = `<div class="pruef-print"><h1>${esc(PROJ.name)}</h1>${tmp.innerHTML}</div>`;
+  P.querySelectorAll("details").forEach(x => x.open = true);
+  window.print();
 }
 
 /* ---------- Positionserfassung ---------- */

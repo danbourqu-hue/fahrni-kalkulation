@@ -344,3 +344,17 @@ a.chip{text-decoration:none;color:var(--fg)}
   #print .sp-fuss th{width:52mm;font-weight:700}
   #print .sp-copy{font-size:7.5pt;color:#555;margin-top:4mm}
 }
+
+/* Prüfbericht Excel-Import */
+.pruef-banner{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;padding:10px 14px;border-radius:var(--r);border:1px solid var(--line);text-decoration:none;color:inherit;background:var(--surface)}
+.pruef-banner.good{border-color:var(--good);background:var(--good-soft)} .pruef-banner.warn{border-color:var(--warn);background:var(--warn-soft)} .pruef-banner.bad{border-color:var(--bad);background:var(--bad-soft)}
+.pruef-banner span{color:var(--muted);font-size:.85rem} .pruef-banner .go{margin-left:auto;font-weight:600;color:inherit}
+.pruef summary{list-style:none;cursor:pointer} .pruef summary::-webkit-details-marker{display:none}
+.pruef h4{margin:18px 0 6px;font-size:.9rem;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.pruef-t tr.diff td{background:var(--bad-soft)} .pruef-t tr.sum td{font-weight:700;border-top:2px solid var(--line)}
+.pruef-h{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:6px} .pruef-h li{padding:8px 10px;border:1px solid var(--line);border-radius:8px;line-height:1.45}
+.pruef-h li.warn{border-color:var(--warn);background:var(--warn-soft)}
+@media print{#print .pruef-print table{width:100%;border-collapse:collapse;font-size:9pt}#print .pruef-print td,#print .pruef-print th{border-bottom:1px solid #ccc;padding:3px 4px;text-align:left}
+ #print .pruef-print .n{text-align:right} #print .pruef-print tr.diff td{background:#f6dede} #print .pruef-print .hint{font-size:8.5pt;color:#555}
+ #print .pruef-print summary{list-style:none} #print .pruef-print h1{font-size:15pt;margin:0 0 4px} #print .pruef-print h3{font-size:12pt;margin:0} #print .pruef-print h4{font-size:10pt;margin:12px 0 4px}
+ #print .pruef-print .pill{font-size:8pt;padding:0 5px;border:1px solid #999;border-radius:8px} #print .pruef-print li{margin:3px 0;font-size:9pt}}

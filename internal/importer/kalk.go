@@ -36,6 +36,7 @@ type KalkResult struct {
 	Settings  calc.Settings    `json:"settings"`
 	Projekt   string           `json:"projekt"`
 	KalkNr    string           `json:"kalk_nr"`
+	Excel     *ExcelRef        `json:"excel,omitempty"`
 }
 
 // ParseKalkulation liest eine bestehende Kalkulation_Fenster.xlsm (Blätter Devi, Kalkulation, Ansätze, Budget).
@@ -52,6 +53,14 @@ func ParseKalkulation(r io.Reader) (KalkResult, error) {
 	}
 	res := KalkResult{Settings: readSettings(f)}
 	res.Settings.Zuschlaege, res.Settings.Pauschalabzug, res.Settings.PauschalNote = budgetOverrides(f)
+	ref := readExcelRef(f)
+	if ref == nil {
+		ref = &ExcelRef{Werte: map[string]float64{}, Prozent: map[string]float64{}, Konten: []ExcelKonto{}, Stunden: []ExcelStunden{}, Hinweise: []Hinweis{}}
+	}
+	res.Excel = ref
+	hint := func(h Hinweis) { ref.Hinweise = append(ref.Hinweise, h) }
+	var null0, hand []string
+	handN := 0
 	if kopf, err := readSheet(f, "Kopfdaten"); err == nil {
 		res.Projekt = kopf.s(21, col("C"))
 		res.KalkNr = kopf.s(11, col("E"))
@@ -65,9 +74,15 @@ func ParseKalkulation(r io.Reader) (KalkResult, error) {
 		}
 		// Unterpositionen ohne Pos.-Nummer zählen im Excel mit, sobald Stück und Preis eingetragen sind.
 		sub := pos == "" && text != "" && devi.n(r, col("D")) != 0 && devi.n(r, col("M")) != 0
+		gp := devi.n(r, col("N"))
 		if !ok || (pos == "" && !sub) || idx < 1 {
+			if gp != 0 && text != "" && !reSumme.MatchString(text) {
+				hint(Hinweis{Art: "warn", Thema: "Devi", Zelle: fmt.Sprintf("Devi!N%d", r+1), CHF: gp,
+					Text: fmt.Sprintf("Zeile %d «%s» hat einen G-Preis, wurde aber nicht als Position übernommen (keine Pos.-Nummer oder keine EDV-Nr. in Spalte A).", r+1, short(text))})
+			}
 			continue
 		}
+		ref.DeviBrutto += gp
 		einh := devi.s(r, col("G"))
 		if einh == "" {
 			einh = "Stk"
@@ -85,10 +100,47 @@ func ParseKalkulation(r io.Reader) (KalkResult, error) {
 		p.Lines, p.Labor = readBlock(kal, 49+35*(int(idx)-1))
 		markBlockOverrides(f, &p, 50+35*(int(idx)-1))
 		markDeviOverrides(f, devi, r, &p)
+		if p.Stk == 0 && devi.n(r, col("M")) != 0 {
+			null0 = append(null0, pos)
+		}
+		if n := p.Calc().Manual(); n > 0 {
+			hand = append(hand, pos)
+			handN += n
+		}
 		res.Positions = append(res.Positions, p)
 	}
 	if len(res.Positions) == 0 {
 		return res, errors.New("keine Positionen im Blatt «Devi» gefunden")
+	}
+	ref.Positionen = len(res.Positions)
+	if len(null0) > 0 {
+		hint(Hinweis{Art: "info", Thema: "Position", Text: fmt.Sprintf("%d Position(en) mit Stück 0 haben einen Preis, zählen aber nicht ins Brutto (Optionen, Eventualpositionen): %s.", len(null0), list(null0))})
+	}
+	if handN > 0 {
+		hint(Hinweis{Art: "info", Thema: "Handeingabe", Text: fmt.Sprintf("%d Zahl(en) in %d Position(en) waren im Excel von Hand statt mit Formel eingetragen. Die App hat sie übernommen und gelb markiert: %s.", handN, len(hand), list(hand))})
+	}
+	if br := ref.Werte["brutto"]; br != 0 && math.Abs(br-ref.DeviBrutto) > 1 {
+		hint(Hinweis{Art: "warn", Thema: "Brutto", Zelle: "Budget!G16", CHF: br - ref.DeviBrutto,
+			Text: fmt.Sprintf("Brutto im Budget (%s) ist nicht gleich der Summe der übernommenen Devi-Positionen (%s).", fmtCHF(br), fmtCHF(ref.DeviBrutto))})
+	}
+	for i, h := range ref.Hinweise {
+		if h.Zelle == "" || h.Thema != "Budget" {
+			continue
+		}
+		taken := strings.Contains(res.Settings.PauschalNote, h.Zelle)
+		for _, z := range res.Settings.Zuschlaege {
+			taken = taken || strings.Contains(z.Note, h.Zelle)
+		}
+		if taken {
+			ref.Hinweise[i].Art = "info"
+			ref.Hinweise[i].Text += " Die App hat die Änderung als Zuschlag bzw. Abzug übernommen, die Zahlen stimmen deshalb überein."
+		}
+	}
+	for _, z := range res.Settings.Zuschlaege {
+		hint(Hinweis{Art: "info", Thema: "Zuschlag", CHF: z.CHF, Text: fmt.Sprintf("Als Zuschlag übernommen: %s %s. %s", z.Text, fmtCHF(z.CHF), z.Note)})
+	}
+	if res.Settings.Pauschalabzug != 0 {
+		hint(Hinweis{Art: "info", Thema: "Zuschlag", CHF: -res.Settings.Pauschalabzug, Text: fmt.Sprintf("Als Pauschalabzug übernommen: %s (%s).", fmtCHF(res.Settings.Pauschalabzug), res.Settings.PauschalNote)})
 	}
 	return res, nil
 }
@@ -422,4 +474,21 @@ func budgetOverrides(f *excelize.File) ([]calc.Zuschlag, float64, string) {
 		zs = append(zs, calc.Zuschlag{Text: label, CHF: v, Note: strings.TrimSpace("aus Excel: in Formel Budget!" + cell + " dazugerechnet. " + bem)})
 	}
 	return zs, abzug, note
+}
+
+func short(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > 60 {
+		return string(r[:57]) + "…"
+	}
+	return s
+}
+
+var reSumme = regexp.MustCompile(`(?i)^(summe|total|übertrag|zwischentotal)`)
+
+func list(ps []string) string {
+	if len(ps) > 12 {
+		return strings.Join(ps[:12], ", ") + fmt.Sprintf(" und %d weitere", len(ps)-12)
+	}
+	return strings.Join(ps, ", ")
 }

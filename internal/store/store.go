@@ -61,6 +61,10 @@ CREATE TABLE IF NOT EXISTS meetings(
   created_at TEXT NOT NULL, created_by INTEGER, updated_at TEXT NOT NULL, updated_by INTEGER, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS meetings_project ON meetings(project_id, nr);
 CREATE INDEX IF NOT EXISTS meetings_bereich ON meetings(bereich, nr);
+CREATE TABLE IF NOT EXISTS import_checks(
+  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL, created_by INTEGER, datei TEXT NOT NULL DEFAULT '', data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS import_checks_project ON import_checks(project_id, id);
 CREATE TABLE IF NOT EXISTS config(
   key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by INTEGER);
 `
@@ -1065,6 +1069,44 @@ func (s *Store) DeleteMeeting(m Meeting, by User) error {
 	}
 	s.Audit(by.ID, m.ProjectID, "sitzung", m.ID, "Protokoll gelöscht", fmt.Sprintf("%s Nr. %d", m.Bereich, m.Nr))
 	return nil
+}
+
+// ImportCheck ist der Prüfbericht eines Excel-Imports: die Zahlen, die im Excel standen, und Auffälligkeiten.
+type ImportCheck struct {
+	ID        int64           `json:"id"`
+	ProjectID int64           `json:"project_id"`
+	CreatedAt string          `json:"created_at"`
+	CreatedBy string          `json:"created_by"`
+	Datei     string          `json:"datei"`
+	Data      json.RawMessage `json:"data,omitempty"`
+}
+
+func (s *Store) SaveImportCheck(projectID int64, datei string, data []byte, by User) error {
+	_, err := s.db.Exec("INSERT INTO import_checks(project_id,created_at,created_by,datei,data) VALUES(?,?,?,?,?)", projectID, now(), by.ID, datei, string(data))
+	return err
+}
+
+// ImportChecks liefert die Prüfberichte eines Projekts, den neusten zuerst; nur der neuste mit Inhalt.
+func (s *Store) ImportChecks(projectID int64) ([]ImportCheck, error) {
+	rows, err := s.db.Query(`SELECT c.id,c.project_id,c.created_at,COALESCE(u.name,''),c.datei,c.data FROM import_checks c
+		LEFT JOIN users u ON u.id=c.created_by WHERE c.project_id=? ORDER BY c.id DESC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ImportCheck{}
+	for rows.Next() {
+		var c ImportCheck
+		var d string
+		if err := rows.Scan(&c.ID, &c.ProjectID, &c.CreatedAt, &c.CreatedBy, &c.Datei, &d); err != nil {
+			return nil, err
+		}
+		if len(out) == 0 {
+			c.Data = json.RawMessage(d)
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }
 
 // ConfigJSON liest einen Konfigurationswert (leer, wenn noch nichts gespeichert ist).

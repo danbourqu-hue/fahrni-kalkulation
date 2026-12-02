@@ -22,7 +22,7 @@ import (
 	"fahrni/kalkulation/web"
 )
 
-var version = "0.4.1-pilot"
+var version = "0.4.2-pilot"
 
 type config struct {
 	Port    int

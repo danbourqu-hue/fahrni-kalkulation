@@ -69,6 +69,7 @@ func (s *Server) Handler() http.Handler {
 	m.Handle("POST /api/projekte/{id}/positionen", s.auth(s.proj(s.addPosition), true))
 	m.Handle("POST /api/projekte/{id}/import/lv", s.auth(s.proj(s.importLV), true))
 	m.Handle("POST /api/projekte/{id}/import/kalkulation", s.auth(s.proj(s.importKalk), true))
+	m.Handle("GET /api/projekte/{id}/importpruefung", s.auth(s.proj(s.importChecks), false))
 	m.Handle("GET /api/projekte/{id}/total", s.auth(s.proj(s.totals), false))
 	m.Handle("GET /api/projekte/{id}/einkauf.xlsx", s.auth(s.proj(s.einkaufXLSX), false))
 	m.Handle("GET /api/projekte/{id}/protokoll", s.auth(s.proj(s.audit), false))
@@ -659,11 +660,31 @@ func (s *Server) importKalk(w http.ResponseWriter, r *http.Request, u store.User
 		return err
 	}
 	s.st.Audit(u.ID, id, "projekt", id, "Kalkulation übernommen", name)
+	if res.Excel != nil {
+		res.Excel.Datei = name
+		if b, err := json.Marshal(res.Excel); err == nil {
+			if err := s.st.SaveImportCheck(id, name, b, u); err != nil {
+				return err
+			}
+		}
+	}
 	manuell := 0
 	for _, x := range res.Positions {
 		manuell += x.Calc().Manual()
 	}
 	return writeJSON(w, map[string]int{"aktualisiert": len(upd), "neu": len(add), "manuell": manuell + len(res.Settings.Zuschlaege) + map[bool]int{true: 1}[res.Settings.Pauschalabzug != 0]})
+}
+
+func (s *Server) importChecks(w http.ResponseWriter, r *http.Request, u store.User) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	cs, err := s.st.ImportChecks(id)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, cs)
 }
 
 /* ---------- Benutzer ---------- */
