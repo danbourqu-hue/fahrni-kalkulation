@@ -439,3 +439,4 @@ input.warnf{background:var(--warn-soft)}
   #print .sl-pt{width:100%}#print .sl-pt th,#print .sl-pt td{padding:1.5pt 3pt}#print .sl-pt .n{text-align:right}
   #print .sl-pt tr.sub td{background:#e6e8eb}
 }
+.sl-bar{gap:6px;justify-content:flex-end;max-width:760px}
