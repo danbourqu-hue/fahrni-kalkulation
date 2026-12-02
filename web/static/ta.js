@@ -195,7 +195,7 @@ function taRow(t, c, gi, ti, ro) {
   const n = c.ps.length, hl = TA_UI.hl === t.k;
   return `<tr class="ta-r${hl ? " hl" : ""}" data-g="${gi}" data-t="${ti}" data-k="${t.k}">
     <td class="ta-c-code"><input class="ta-in mono" ${f("code")} data-tk="code" value="${esc(t.code)}" ${dis} aria-label="TA-Nr."></td>
-    <td class="ta-c-name"><input class="ta-in" ${f("name")} data-tk="name" value="${esc(t.name)}" ${dis} aria-label="Bauteilbezeichnung"></td>
+    <td class="ta-c-name"><div class="ta-nm"><input class="ta-in" ${f("name")} data-tk="name" value="${esc(t.name)}" ${dis} aria-label="Bauteilbezeichnung"><a class="sl-lnk" href="#/p/${PROJ.id}/sl/${t.k}" title="Stückliste zu diesem Teilabschnitt">▤</a></div></td>
     <td><input class="ta-in${o.menge ? " ovr" : ""}" ${f("menge")} data-tk="menge" value="${esc(c.menge)}" title="${o.menge ? "Von Hand. Leeren für den berechneten Wert." : "Berechnet aus den Positionen"}" ${dis} aria-label="Menge"></td>
     <td class="ta-c-lv"><div class="ta-lv"><textarea class="ta-in mono" rows="1" ${f("lv")} data-tk="lv" ${dis} aria-label="LV-Positionen" placeholder="z. B. 552.109 - 552.115">${esc(t.lv || "")}</textarea>
       <button class="pill ${n ? "acc" : ""}" data-hl="${t.k}" title="Positionen dieses Teilabschnitts in der Liste zeigen">${n} Pos.</button></div></td>
@@ -381,7 +381,7 @@ async function taExport(A) {
   try {
     const r = await fetch(`/api/projekte/${PROJ.id}/ta.xlsx`, { method: "POST", headers: { "X-Requested-With": "fahrni", "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify(body) });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Fehler " + r.status);
-    const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(await r.blob()), download: ("TA-Struktur " + [PROJ.kalk_nr, PROJ.name].filter(Boolean).join(" ")).replace(/[\\/:*?"<>|]/g, "-") + ".xlsx" });
+    const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(await r.blob()), download: fileSafe("TA-Struktur " + [PROJ.kalk_nr, PROJ.name].filter(Boolean).join(" ")) + ".xlsx" });
     document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
   } catch (e) { fail(e); }
 }

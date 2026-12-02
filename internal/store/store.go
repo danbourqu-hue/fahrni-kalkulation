@@ -68,6 +68,9 @@ CREATE INDEX IF NOT EXISTS import_checks_project ON import_checks(project_id, id
 CREATE TABLE IF NOT EXISTS ta_struct(
   project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
   version INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL, updated_by INTEGER, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS stuecklisten(
+  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, ta_key TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL, updated_by INTEGER, data TEXT NOT NULL, UNIQUE(project_id, ta_key));
 CREATE TABLE IF NOT EXISTS config(
   key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by INTEGER);
 `
@@ -194,7 +197,7 @@ type User struct {
 	Sicht      string `json:"sicht"` // eigene, abteilung, standort, alle
 }
 
-var Roles = map[string]string{"admin": "Administrator", "gl": "Geschäftsleitung", "kalkulation": "Kalkulation", "verkauf": "Verkauf (nur lesen)"}
+var Roles = map[string]string{"admin": "Administrator", "gl": "Geschäftsleitung", "kalkulation": "Kalkulation", "verkauf": "Verkauf (nur lesen)", "produktion": "Produktion (freigegebene Stücklisten)"}
 
 // Sichten legt fest, welche Projekte ein Benutzer ausser seinen eigenen sieht.
 var Sichten = map[string]string{
@@ -207,7 +210,9 @@ var Sichten = map[string]string{
 func (u User) CanEdit() bool { return u.Role == "admin" || u.Role == "gl" || u.Role == "kalkulation" }
 
 // SeesAll: Administrator und Geschäftsleitung sehen immer alle Projekte.
-func (u User) SeesAll() bool { return u.Role == "admin" || u.Role == "gl" || u.Sicht == "alle" }
+func (u User) SeesAll() bool {
+	return u.Role == "admin" || u.Role == "gl" || u.Role == "produktion" || u.Sicht == "alle"
+}
 
 // CanSee entscheidet, ob ein Benutzer ein Projekt sehen darf.
 func (u User) CanSee(p Project) bool {
@@ -1191,4 +1196,92 @@ func (s *Store) SaveTAStruct(projectID, version int64, data []byte, by User) (TA
 		return TAStruct{}, err
 	}
 	return s.TAStruct(projectID)
+}
+
+// Stueckliste ist die Stückliste eines Teilabschnitts (TA) als JSON.
+type Stueckliste struct {
+	ProjectID int64           `json:"project_id"`
+	TAKey     string          `json:"ta_key"`
+	Version   int64           `json:"version"`
+	UpdatedAt string          `json:"updated_at"`
+	UpdatedBy string          `json:"updated_by"`
+	Data      json.RawMessage `json:"data,omitempty"`
+	Info      json.RawMessage `json:"info,omitempty"` // Kurzinfo für Übersichten: Status, Index, Anzahl Teile
+}
+
+// Stuecklisten liefert die Übersicht aller Stücklisten eines Projekts (ohne Teile).
+func (s *Store) Stuecklisten(projectID int64) ([]Stueckliste, error) {
+	rows, err := s.db.Query(`SELECT t.ta_key,t.version,t.updated_at,COALESCE(u.name,''),
+		json_object('status',json_extract(t.data,'$.status'),'index',json_extract(t.data,'$.index'),'teile',json_array_length(t.data,'$.rows'),
+		  'frei',(SELECT count(*) FROM json_each(t.data,'$.hist') WHERE json_extract(value,'$.status')='frei'),
+		  'nummern',json((SELECT json_group_array(n) FROM (SELECT COALESCE(NULLIF(json_extract(value,'$.pos'),''),json_extract(value,'$.bt')) AS n FROM json_each(t.data,'$.rows')) WHERE n IS NOT NULL AND n<>'')))
+		FROM stuecklisten t LEFT JOIN users u ON u.id=t.updated_by WHERE t.project_id=? ORDER BY t.ta_key`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Stueckliste{}
+	for rows.Next() {
+		x := Stueckliste{ProjectID: projectID}
+		var info string
+		if err := rows.Scan(&x.TAKey, &x.Version, &x.UpdatedAt, &x.UpdatedBy, &info); err != nil {
+			return nil, err
+		}
+		x.Info = json.RawMessage(info)
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
+// Stueckliste liefert eine Stückliste; Version 0 und Daten null, wenn noch keine angelegt ist.
+func (s *Store) Stueckliste(projectID int64, ta string) (Stueckliste, error) {
+	x := Stueckliste{ProjectID: projectID, TAKey: ta}
+	var d string
+	err := s.db.QueryRow(`SELECT t.version,t.updated_at,COALESCE(u.name,''),t.data FROM stuecklisten t LEFT JOIN users u ON u.id=t.updated_by
+		WHERE t.project_id=? AND t.ta_key=?`, projectID, ta).Scan(&x.Version, &x.UpdatedAt, &x.UpdatedBy, &d)
+	if errors.Is(err, sql.ErrNoRows) {
+		x.Data = json.RawMessage("null")
+		return x, nil
+	}
+	if err != nil {
+		return x, err
+	}
+	x.Data = json.RawMessage(d)
+	return x, nil
+}
+
+// SaveStueckliste speichert, wenn version der gespeicherten entspricht (sonst ErrConflict).
+func (s *Store) SaveStueckliste(projectID int64, ta string, version int64, data []byte, note string, by User) (Stueckliste, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Stueckliste{}, err
+	}
+	defer tx.Rollback()
+	var cur int64
+	err = tx.QueryRow("SELECT version FROM stuecklisten WHERE project_id=? AND ta_key=?", projectID, ta).Scan(&cur)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return Stueckliste{}, err
+	}
+	if cur != version {
+		return Stueckliste{}, ErrConflict
+	}
+	if cur == 0 {
+		_, err = tx.Exec("INSERT INTO stuecklisten(project_id,ta_key,version,updated_at,updated_by,data) VALUES(?,?,1,?,?,?)", projectID, ta, now(), by.ID, string(data))
+	} else {
+		_, err = tx.Exec("UPDATE stuecklisten SET version=version+1,updated_at=?,updated_by=?,data=? WHERE project_id=? AND ta_key=?", now(), by.ID, string(data), projectID, ta)
+	}
+	if err != nil {
+		return Stueckliste{}, err
+	}
+	if note == "" {
+		note = "Stückliste gespeichert"
+	}
+	if _, err := tx.Exec("INSERT INTO audit(ts,user_id,project_id,entity,entity_id,action,detail) VALUES(?,?,?,?,?,?,?)",
+		now(), by.ID, projectID, "stueckliste", projectID, "geändert", note); err != nil {
+		return Stueckliste{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Stueckliste{}, err
+	}
+	return s.Stueckliste(projectID, ta)
 }

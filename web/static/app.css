@@ -409,3 +409,33 @@ select.ta-in.risk{width:3.4em;font-weight:700}select.ta-in.rA{background:#9fd8a8
  #print .pruef-print .pill{font-size:8pt;padding:0 5px;border:1px solid #999;border-radius:8px} #print .pruef-print li{margin:3px 0;font-size:9pt}}
 
 input.warnf{background:var(--warn-soft)}
+
+/* ---------- Stückliste ---------- */
+.ta-nm{display:flex;align-items:center;gap:2px}.sl-lnk{text-decoration:none;color:var(--muted);padding:2px 5px;border-radius:6px}.sl-lnk:hover{background:var(--accent-soft);color:var(--accent)}
+.sl-head{display:flex;flex-direction:column;gap:12px}
+.sl-kopf{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px 18px}
+.sl-kopf b{font-weight:600}
+.sl-sum{display:flex;gap:22px;flex-wrap:wrap;align-items:flex-end;border-top:1px solid var(--line);padding-top:10px}
+.sl-sum>div{display:flex;flex-direction:column}.sl-sum b{font-family:var(--f-display);font-size:1.15rem}.sl-sum .bad b{color:var(--bad)}.sl-sum .hint{margin-left:auto}
+.sl-hint ul{margin:6px 0 0;padding-left:18px;font-size:.84rem}
+.sl-tabs{margin:12px 0;flex-wrap:wrap}
+.sl-wrap{max-height:calc(100vh - 160px);overflow:auto}
+.sl-t{font-size:.8rem}.sl-t thead th{position:sticky;top:0;z-index:2;white-space:nowrap}
+.sl-t td{padding:2px 3px;vertical-align:top}
+.sl-t tr.sl-text td{background:var(--surface2)}
+.sl-t tr.chg td:first-child{box-shadow:inset 3px 0 0 var(--warn)}.sl-t tr.chg td{background:color-mix(in srgb,var(--warn) 9%,transparent)}
+.sl-t tr.err td{background:color-mix(in srgb,var(--bad) 8%,transparent)}
+.sl-t .ta-in.auto{color:var(--accent)}
+.sl-calc{display:block;font-size:.72rem;color:var(--muted);padding-left:5px}.sl-calc.bad{color:var(--bad);font-weight:700}
+.sl-ber{white-space:nowrap}
+.sl-b{border:1px solid var(--line);background:var(--surface);color:var(--muted);border-radius:5px;font-size:.66rem;padding:2px 4px;margin-right:2px;font-weight:600}
+.sl-b.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.sl-pill{display:inline-block;font-size:.74rem;padding:2px 8px;border-radius:999px;background:var(--surface2)}
+.sl-pill.s-frei{background:color-mix(in srgb,var(--good) 18%,transparent);color:var(--good);font-weight:600}
+.sl-pill.s-anfrage{background:color-mix(in srgb,var(--warn) 20%,transparent)}
+@page sl{size:A4 landscape;margin:10mm}
+@media print{
+  #print .sl-print{page:sl;font-size:7.5pt}
+  #print .sl-pt{width:100%}#print .sl-pt th,#print .sl-pt td{padding:1.5pt 3pt}#print .sl-pt .n{text-align:right}
+  #print .sl-pt tr.sub td{background:#e6e8eb}
+}

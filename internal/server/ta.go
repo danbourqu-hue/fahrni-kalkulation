@@ -83,6 +83,8 @@ type taRow struct {
 }
 
 type taExport struct {
+	Datei string      `json:"datei"`
+	Blatt string      `json:"blatt"`
 	Titel string      `json:"titel"`
 	Kopf  [][2]string `json:"kopf"`
 	Cols  []string    `json:"cols"`
@@ -105,7 +107,10 @@ func (s *Server) taXLSX(w http.ResponseWriter, r *http.Request, u store.User) er
 	}
 	f := excelize.NewFile()
 	defer f.Close()
-	const sh = "TA-Struktur"
+	sh := "TA-Struktur"
+	if b := strings.TrimSpace(in.Blatt); b != "" && len(b) <= 31 && !strings.ContainsAny(b, `[]:*?/\`) {
+		sh = b
+	}
 	f.SetSheetName("Sheet1", sh)
 	bold, _ := f.NewStyle(&excelize.Style{Font: &excelize.Font{Bold: true}})
 	title, _ := f.NewStyle(&excelize.Style{Font: &excelize.Font{Bold: true, Size: 14}})
@@ -206,6 +211,9 @@ func (s *Server) taXLSX(w http.ResponseWriter, r *http.Request, u store.User) er
 	}
 	f.SetPageLayout(sh, &excelize.PageLayoutOptions{Size: intPtr(8), Orientation: strPtr("landscape"), FitToWidth: intPtr(1), FitToHeight: intPtr(0)})
 	name := "TA-Struktur " + strings.TrimSpace(p.KalkNr+" "+p.Name) + ".xlsx"
+	if d := strings.TrimSpace(in.Datei); d != "" && len(d) < 120 {
+		name = d + ".xlsx"
+	}
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 	w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(strings.ReplaceAll(name, "/", "-")))
 	return f.Write(w)

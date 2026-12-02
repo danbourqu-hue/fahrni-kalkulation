@@ -74,6 +74,12 @@ func (s *Server) Handler() http.Handler {
 	m.Handle("PUT /api/projekte/{id}/ta", s.auth(s.proj(s.putTA), true))
 	m.Handle("POST /api/projekte/{id}/import/ta", s.auth(s.proj(s.importTA), true))
 	m.Handle("POST /api/projekte/{id}/ta.xlsx", s.auth(s.proj(s.taXLSX), false))
+	m.Handle("GET /api/projekte/{id}/stuecklisten", s.auth(s.proj(s.listSL), false))
+	m.Handle("GET /api/projekte/{id}/stuecklisten/{ta}", s.auth(s.proj(s.getSL), false))
+	m.Handle("PUT /api/projekte/{id}/stuecklisten/{ta}", s.auth(s.proj(s.putSL), true))
+	m.Handle("POST /api/projekte/{id}/import/stueckliste", s.auth(s.proj(s.importSL), true))
+	m.Handle("GET /api/stammdaten", s.auth(s.getStammdaten, false))
+	m.Handle("PUT /api/stammdaten", s.auth(s.putStammdaten, true))
 	m.Handle("GET /api/projekte/{id}/total", s.auth(s.proj(s.totals), false))
 	m.Handle("GET /api/projekte/{id}/einkauf.xlsx", s.auth(s.proj(s.einkaufXLSX), false))
 	m.Handle("GET /api/projekte/{id}/protokoll", s.auth(s.proj(s.audit), false))
@@ -199,6 +205,10 @@ func (s *Server) auth(h handler, write bool) http.Handler {
 		}
 		if write && !u.CanEdit() {
 			writeErr(w, forbidden("Mit deiner Rolle kannst du nur lesen"))
+			return
+		}
+		if u.Role == "produktion" && !prodAllowed[r.Pattern] {
+			writeErr(w, forbidden("Mit deiner Rolle siehst du nur freigegebene Stücklisten"))
 			return
 		}
 		if err := h(w, r, u); err != nil {
@@ -357,6 +367,9 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request, u store.Us
 	if err != nil {
 		return err
 	}
+	if u.Role == "produktion" {
+		return s.prodProjects(w, ps)
+	}
 	out := []projectSummary{}
 	for _, p := range ps {
 		if !u.CanSee(p) {
@@ -391,6 +404,9 @@ func (s *Server) getProject(w http.ResponseWriter, r *http.Request, u store.User
 	p, err := s.st.Project(id)
 	if err != nil {
 		return err
+	}
+	if u.Role == "produktion" {
+		return writeJSON(w, prodProject(p))
 	}
 	return writeJSON(w, p)
 }

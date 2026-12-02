@@ -38,12 +38,14 @@ function ortParts(o) { const s = o || ""; const h = (s.match(/(Haus [A-Z]|Sockel
 
 let ME = null, PROJ = null, POS = [], filt = { q: "", grp: "Alle", haus: "Alle", fas: "Alle", mode: "kacheln", man: false };
 const canEdit = () => ME && (ME.role === "admin" || ME.role === "gl" || ME.role === "kalkulation");
-const ROLES = { admin: "Administrator", gl: "Geschäftsleitung", kalkulation: "Kalkulation", verkauf: "Verkauf (lesen)" };
+const ROLES = { admin: "Administrator", gl: "Geschäftsleitung", kalkulation: "Kalkulation", verkauf: "Verkauf (lesen)", produktion: "Produktion (Stücklisten)" };
 const SICHT = { eigene: "nur eigene", abteilung: "+ Abteilung", standort: "+ Standort", alle: "alle" };
 let PEOPLE = null;
 async function people() { if (!PEOPLE) PEOPLE = await api("GET", "/api/personen"); return PEOPLE; }
 const personName = id => ((PEOPLE || []).find(x => x.id === id) || {}).name || "";
 const canAssign = p => ME.role === "admin" || ME.role === "gl" || (canEdit() && (p.pl === ME.id || p.stv === ME.id));
+// Dateinamen ohne Umlaute: manche Browser ignorieren sonst den Namen und speichern «download»
+const fileSafe = n => String(n).replace(/[äöüÄÖÜ]/g, c => ({ ä: "ae", ö: "oe", ü: "ue", Ä: "Ae", Ö: "Oe", Ü: "Ue" }[c])).replace(/ß/g, "ss").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^\x20-\x7e]/g, "").replace(/[\\/:*?"<>|]/g, "-");
 const uniq = a => [...new Set(a.filter(Boolean))].sort((x, y) => x.localeCompare(y, "de"));
 
 /* ---------- API ---------- */
@@ -91,13 +93,24 @@ function showChangePw(forced) {
 /* ---------- Gerüst ---------- */
 function shell(active) {
   const p = PROJ;
-  const pl = p ? [["cockpit", "◔", "Projekt-Dashboard"], ["positionen", "01", "Positionen"], ["erfassung", "02", "Positionserfassung"], ["abschluss", "03", "Abschluss & Budget"], ["offerte", "04", "Offerte"], ["ta", "▦", "TA-Struktur"], ["sitzungen", "05", "Sitzungen"], ["ansaetze", "06", "Ansätze"], ["kopfdaten", "07", "Kopfdaten"], ["protokoll", "08", "Protokoll"]] : [];
+  if (ME.role === "produktion") return shellProd(active);
+  const pl = p ? [["cockpit", "◔", "Projekt-Dashboard"], ["positionen", "01", "Positionen"], ["erfassung", "02", "Positionserfassung"], ["abschluss", "03", "Abschluss & Budget"], ["offerte", "04", "Offerte"], ["ta", "▦", "TA-Struktur"], ["sl", "▤", "Stücklisten"], ["sitzungen", "05", "Sitzungen"], ["ansaetze", "06", "Ansätze"], ["kopfdaten", "07", "Kopfdaten"], ["protokoll", "08", "Protokoll"]] : [];
   root.innerHTML = `<div class="app"><nav class="side" aria-label="Navigation">${logo("Kalkulation")}
    <div class="navlist"><a href="#/projekte" aria-current="${active === "projekte" ? "page" : "false"}"><span class="step">00</span>Projekte</a><a href="#/dashboard" aria-current="${active === "dashboard" ? "page" : "false"}"><span class="step">◔</span>Dashboard</a><a href="#/sitzungen" aria-current="${active === "sitzungen" && !p ? "page" : "false"}"><span class="step">☰</span>Sitzungen</a><a href="#/vorlage" aria-current="${active === "vorlage" ? "page" : "false"}"><span class="step">⧉</span>Projektvorlage</a>
    ${pl.length ? `<div class="sep"></div>` + pl.map(([k, s, n]) => `<a href="#/p/${p.id}/${k}" aria-current="${active === k ? "page" : "false"}"><span class="step">${s}</span>${n}</a>`).join("") : ""}
    ${ME.role === "admin" ? `<div class="sep"></div><a href="#/benutzer" aria-current="${active === "benutzer" ? "page" : "false"}"><span class="step">⚙</span>Benutzer</a>` : ""}</div>
-   <div class="foot">${esc(ME.name)} · ${esc({ admin: "Administrator", gl: "Geschäftsleitung", kalkulation: "Kalkulation", verkauf: "Verkauf (lesen)" }[ME.role])}<br>
+   <div class="foot">${esc(ME.name)} · ${esc(ROLES[ME.role] || ME.role)}<br>
    <a href="#/passwort">Passwort ändern</a> · <a href="#" id="logout">Abmelden</a></div></nav>
+   <main><div class="wrap" id="view"></div></main></div>`;
+  $("#logout").onclick = async e => { e.preventDefault(); await api("POST", "/api/logout").catch(() => { }); ME = null; PEOPLE = null; showLogin(); };
+  return $("#view");
+}
+function shellProd(active) {
+  const p = PROJ;
+  root.innerHTML = `<div class="app"><nav class="side" aria-label="Navigation">${logo("Produktion")}
+   <div class="navlist"><a href="#/projekte" aria-current="${active === "projekte" ? "page" : "false"}"><span class="step">00</span>Projekte</a>
+   ${p ? `<div class="sep"></div><a href="#/p/${p.id}/sl" aria-current="${active === "sl" ? "page" : "false"}"><span class="step">▤</span>Stücklisten</a>` : ""}</div>
+   <div class="foot">${esc(ME.name)} · ${esc(ROLES[ME.role])}${ME.abteilung ? " · " + esc(ME.abteilung) : ""}<br><a href="#/passwort">Passwort ändern</a> · <a href="#" id="logout">Abmelden</a></div></nav>
    <main><div class="wrap" id="view"></div></main></div>`;
   $("#logout").onclick = async e => { e.preventDefault(); await api("POST", "/api/logout").catch(() => { }); ME = null; PEOPLE = null; showLogin(); };
   return $("#view");
@@ -1352,6 +1365,7 @@ async function vBenutzer() {
     <td><button class="btn small" data-pw="${u.id}">Passwort zurücksetzen</button></td></tr>`).join("")}</tbody></table></div>
    <datalist id="stl">${stl.map(x => `<option value="${esc(x)}">`).join("")}</datalist><datalist id="abl">${abl.map(x => `<option value="${esc(x)}">`).join("")}</datalist>
    <p class="hint">Jeder sieht die Projekte, bei denen er PL oder Stellvertretung ist oder die er angelegt hat. «Sieht Projekte» erweitert das auf die ganze Abteilung, den ganzen Standort oder alle. Geschäftsleitung und Administrator sehen immer alles.</p>
+   <p class="hint">Rolle «Produktion» sieht nur freigegebene Stücklisten, ohne Preise und Kalkulation. Abteilung «Presswerk» sieht nur Blech/Stahl und die Tafeln, «Metallbau» nur Zusammenbau, Stab, SSG, Einsatz und Befestigung, andere Abteilungen alles.</p>
    <form class="card" id="nu"><h3 style="margin-bottom:10px">Benutzer hinzufügen</h3><div class="fields">
     <div class="field"><label for="nu-n">Name</label><input id="nu-n" required></div><div class="field"><label for="nu-u">Benutzername</label><input id="nu-u" required autocomplete="off"></div>
     <div class="field"><label for="nu-r">Rolle</label><select id="nu-r">${Object.entries(roles).map(([k, v]) => `<option value="${k}" ${k === "kalkulation" ? "selected" : ""}>${v}</option>`).join("")}</select></div>
@@ -1385,6 +1399,11 @@ async function route() {
   const h = location.hash.replace(/^#\/?/, "").split("/");
   try {
     if (h[0] === "passwort") return showChangePw(false);
+    if (ME.role === "produktion") { // nur freigegebene Stücklisten, keine Kosten
+      if (h[0] === "p" && h[1]) { const id = +h[1]; if (!PROJ || PROJ.id !== id) { PROJ = await api("GET", `/api/projekte/${id}`); POS = []; }
+        return h[2] === "sl" && h[3] ? await vSL(h[3]) : await vSLListe(); }
+      return await vProdProjekte();
+    }
     if (h[0] === "benutzer" && ME.role === "admin") return await vBenutzer();
     if (h[0] === "vorlage") return await vVorlage();
     if (h[0] === "dashboard") return await vDashboard();
@@ -1399,6 +1418,7 @@ async function route() {
       if (v === "cockpit") return await vCockpit();
       if (v === "offerte") return await vOfferte();
       if (v === "ta") return await vTA();
+      if (v === "sl") return await vSL(h[3]);
       if (v === "sitzungen") return await vSitzungen(h[3]);
       if (v === "ansaetze") return vAnsaetze();
       if (v === "kopfdaten") return await vKopfdaten();
