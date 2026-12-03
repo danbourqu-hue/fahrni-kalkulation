@@ -52,7 +52,9 @@ const dFmt = s => { const d = dParse(s); return d ? d.toLocaleDateString("de-CH"
 
 /* ---------- Berechnung ---------- */
 function taHP() { const r = (S().rates || {}).tb || 0, M = new Map();
-  POS.forEach(p => { const c = calcP(p), q = +p.stk || 0; M.set(p.id, { tb: r ? c.tb * q / r : 0, blech: (c.hrs.blech || 0) * q, fab: (c.hrs.fab || 0) * q, mon: (c.hrs.mon || 0) * q, stk: q, m2: c.m2 }); });
+  POS.forEach(p => { const q = +p.stk || 0;
+    if (p.kh) { const k = p.kh; M.set(p.id, { tb: (k.tb || 0) * q, blech: (k.blech || 0) * q, fab: (k.fab || 0) * q, mon: (k.mon || 0) * q, stk: q, m2: p.b && p.h ? p.b * p.h * q : 0 }); return; } // Konstruktion: Stunden vom Server, ohne Preise
+    const c = calcP(p); M.set(p.id, { tb: r ? c.tb * q / r : 0, blech: (c.hrs.blech || 0) * q, fab: (c.hrs.fab || 0) * q, mon: (c.hrs.mon || 0) * q, stk: q, m2: c.m2 }); });
   return M; }
 function taCalc(t, HP, cfg) {
   const R = taSpec(t.lv), share = Math.max(0, t.pct ?? 100) / 100, o = t.ovr || {}, od = o.d || {};

@@ -203,6 +203,14 @@ func (s *Server) auth(h handler, write bool) http.Handler {
 				return
 			}
 		}
+		if u.Role == "konstruktion" {
+			w2, ok := konstrAllowed[r.Pattern]
+			if !ok {
+				writeErr(w, forbidden("Mit deiner Rolle siehst du nur Stücklisten und die TA-Struktur"))
+				return
+			}
+			write = write && !w2
+		}
 		if write && !u.CanEdit() {
 			writeErr(w, forbidden("Mit deiner Rolle kannst du nur lesen"))
 			return
@@ -370,6 +378,9 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request, u store.Us
 	if u.Role == "produktion" {
 		return s.prodProjects(w, ps)
 	}
+	if u.Role == "konstruktion" {
+		return s.konstrProjects(w, ps, u)
+	}
 	out := []projectSummary{}
 	for _, p := range ps {
 		if !u.CanSee(p) {
@@ -407,6 +418,9 @@ func (s *Server) getProject(w http.ResponseWriter, r *http.Request, u store.User
 	}
 	if u.Role == "produktion" {
 		return writeJSON(w, prodProject(p))
+	}
+	if u.Role == "konstruktion" {
+		return writeJSON(w, konstrProject(p))
 	}
 	return writeJSON(w, p)
 }
@@ -526,6 +540,13 @@ func (s *Server) listPositions(w http.ResponseWriter, r *http.Request, u store.U
 	ps, err := s.st.Positions(id)
 	if err != nil {
 		return err
+	}
+	if u.Role == "konstruktion" {
+		p, err := s.st.Project(id)
+		if err != nil {
+			return err
+		}
+		return writeJSON(w, konstrPositions(ps, p.Settings))
 	}
 	return writeJSON(w, ps)
 }

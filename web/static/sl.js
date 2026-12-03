@@ -80,7 +80,7 @@ async function slLoad(ta) { const [x, l] = await Promise.all([api("GET", `/api/p
 function slMark() { const now = JSON.stringify(SL.data); if (now === SL_UNDO.last) return; SL_UNDO.back.push(SL_UNDO.last); if (SL_UNDO.back.length > 50) SL_UNDO.back.shift(); SL_UNDO.fwd = []; SL_UNDO.last = now; }
 function slUndo(redo) { const from = redo ? SL_UNDO.fwd : SL_UNDO.back, to = redo ? SL_UNDO.back : SL_UNDO.fwd; if (!from.length) return toast(redo ? "Nichts zum Wiederholen." : "Nichts mehr rückgängig zu machen.");
   to.push(SL_UNDO.last); SL_UNDO.last = from.pop(); SL.data = JSON.parse(SL_UNDO.last); clearTimeout(slTimer); slTimer = setTimeout(() => slSave(), 300); slRender(); }
-document.addEventListener("keydown", e => { if (!SL || !/\/sl\//.test(location.hash) || !canEdit() || !(e.ctrlKey || e.metaKey)) return; const k = e.key.toLowerCase();
+document.addEventListener("keydown", e => { if (!SL || !/\/sl\//.test(location.hash) || !slEdit() || !(e.ctrlKey || e.metaKey)) return; const k = e.key.toLowerCase();
   if (k === "z" || k === "y") { const el = document.activeElement; if (el && el.matches("input,textarea") && el.dataset.f && el.value !== el.defaultValue) return; e.preventDefault(); slUndo(k === "y" || e.shiftKey); } });
 function slChanged(full) { slMark(); clearTimeout(slTimer); const s = $("#sl-saved"); if (s) { s.textContent = "Nicht gespeichert"; s.classList.add("dirty"); }
   slTimer = setTimeout(() => slSave(), 700); full ? slRender() : setTimeout(slRender, 0); }
@@ -96,6 +96,8 @@ window.addEventListener("beforeunload", e => { if ($("#sl-saved")?.classList.con
 /* ---------- Seite ---------- */
 function slTA() { return (TA && TA.data.groups.flatMap(g => g.items).find(t => t.k === SL.ta)) || (isProd() ? { k: SL.ta, code: "", name: "Stückliste", resp: "" } : null); }
 const isProd = () => ME && ME.role === "produktion";
+const isKonstr = () => ME && ME.role === "konstruktion";
+const slEdit = () => canEdit() || isKonstr(); // Konstruktion bearbeitet Stücklisten, sieht aber keine Preise
 async function vSL(ta) {
   if (!ta) return vSLListe();
   if (!TA || TA.pid !== PROJ.id) await taLoad();
@@ -110,7 +112,7 @@ function slKopf() { const t = slTA(), p = PROJ, d = SL.data;
 function slRender() {
   if (!/\/sl\//.test(location.hash)) return;
   const act = document.activeElement; if (act && act.dataset && act.dataset.f) slFocus = { f: act.dataset.f, s: act.selectionStart };
-  const V = shell("sl"), ro = !canEdit(), t = slTA(), d = SL.data, C = slCalc(), tab = SL_UI.tab;
+  const V = shell("sl"), ro = !slEdit(), t = slTA(), d = SL.data, C = slCalc(), tab = SL_UI.tab;
   V.classList.add("wide");
   const last = d.freigabe ? null : d.hist[d.hist.length - 1], snap = last && last.rows ? Object.fromEntries(last.rows.map(r => [r.k, JSON.stringify({ ...r, k: undefined })])) : null, rowSig = r => JSON.stringify({ ...r, k: undefined });
   const dup = slDup(), errs = d.rows.filter(r => C.get(r.k)?.err).length;
@@ -334,7 +336,7 @@ async function slExport(C) {
 
 /* ---------- Verlauf: Index-Stände ansehen und wiederherstellen ---------- */
 function slHistDlg() {
-  const d = SL.data, dl = $("#dlg"), ro = !canEdit();
+  const d = SL.data, dl = $("#dlg"), ro = !slEdit();
   dl.innerHTML = `<form method="dialog" style="display:flex;flex-direction:column;gap:12px;min-width:min(560px,86vw)"><h3>Verlauf der Stückliste</h3>
     <div class="tbl-wrap"><table><thead><tr><th>Index</th><th>Datum</th><th>Name</th><th>Status</th><th>Bemerkung</th>${ro ? "" : "<th></th>"}</tr></thead><tbody>
     ${d.hist.map((h, i) => `<tr><td><b>${esc(h.idx)}</b></td><td>${new Date(h.datum).toLocaleDateString("de-CH")}</td><td>${esc(h.name)}</td><td>${esc(SL_ST[h.status] || "")}</td><td>${esc(h.note || "")}</td>
@@ -366,8 +368,8 @@ async function vSLListe() {
 /* ---------- Produktion: Projektliste ---------- */
 async function vProdProjekte() {
   PROJ = null; const V = shell("projekte"); V.innerHTML = `<p class="muted">Lade …</p>`;
-  const ps = await api("GET", "/api/projekte");
-  V.innerHTML = `<div class="eyebrow">Produktion${ME.abteilung ? " · " + esc(ME.abteilung) : ""}</div><h1>Freigegebene Stücklisten</h1>
+  const ps = await api("GET", "/api/projekte"), k = isKonstr();
+  V.innerHTML = `<div class="eyebrow">${k ? "Konstruktion" : "Produktion"}${ME.abteilung ? " · " + esc(ME.abteilung) : ""}</div><h1>${k ? "Projekte" : "Freigegebene Stücklisten"}</h1>
     <div class="tbl-wrap"><table><thead><tr><th>Nr.</th><th>Projekt</th><th>Ort</th><th class="n">Stücklisten</th></tr></thead><tbody>
-    ${ps.map(p => `<tr><td class="mono">${esc(p.kalk_nr)}</td><td><a href="#/p/${p.id}/sl">${esc(p.name)}</a></td><td>${esc(p.ort)}</td><td class="n">${p.listen}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">Noch keine Stückliste freigegeben.</td></tr>`}</tbody></table></div>`;
+    ${ps.map(p => `<tr><td class="mono">${esc(p.kalk_nr)}</td><td><a href="#/p/${p.id}/sl">${esc(p.name)}</a></td><td>${esc(p.ort)}</td><td class="n">${p.listen}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">${k ? "Keine Projekte. Die Projekte, die du siehst, legt der Administrator unter Benutzer fest (Sicht)." : "Noch keine Stückliste freigegeben."}</td></tr>`}</tbody></table></div>`;
 }

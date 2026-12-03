@@ -197,7 +197,7 @@ type User struct {
 	Sicht      string `json:"sicht"` // eigene, abteilung, standort, alle
 }
 
-var Roles = map[string]string{"admin": "Administrator", "gl": "Geschäftsleitung", "kalkulation": "Kalkulation", "verkauf": "Verkauf (nur lesen)", "produktion": "Produktion (freigegebene Stücklisten)"}
+var Roles = map[string]string{"admin": "Administrator", "gl": "Geschäftsleitung", "kalkulation": "Kalkulation", "verkauf": "Verkauf (nur lesen)", "produktion": "Produktion (freigegebene Stücklisten)", "konstruktion": "Konstruktion (Stücklisten, TA-Struktur lesen)"}
 
 // Sichten legt fest, welche Projekte ein Benutzer ausser seinen eigenen sieht.
 var Sichten = map[string]string{
